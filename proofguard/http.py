@@ -8,17 +8,16 @@ policy belong to plugins. Every limit here is independent of plugin decisions.
 from dataclasses import dataclass, field
 import http.client
 import ipaddress
-import os
 from pathlib import Path
 import queue
 import re
 import socket
 import ssl
-import stat
 import threading
 import time
 
 from bendspec.model import ContractError, fields, text
+from bendspec.workspace import read_regular
 from .effects import EffectDenied, HttpFailure, HttpMethod, HttpRequest, HttpResponse, HttpResult
 
 MAX_ENDPOINTS = 16
@@ -31,6 +30,11 @@ CALL_TIMEOUT_SECONDS = 10.0
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # Programs describe content. Anything that could carry identity stays owner-side.
 PROGRAM_HEADERS = frozenset({"accept", "accept-language", "content-type", "if-match", "if-none-match"})
+TRANSPORT_HEADERS = frozenset({
+    "host", "content-length", "transfer-encoding", "connection", "accept-encoding",
+    "keep-alive", "proxy-connection", "proxy-authorization", "proxy-authenticate",
+    "te", "trailer", "upgrade", "expect",
+})
 
 HOST = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])"
 ORIGIN = re.compile(rf"(http|https)://({HOST})(?::([0-9]{{1,5}}))?")
@@ -40,10 +44,12 @@ HEADER_NAME = re.compile(rb"[A-Za-z0-9-]{1,64}")
 HEADER_VALUE = re.compile(rb"[\x20-\x7e]{0,1024}")
 CREDENTIAL_VALUE = re.compile(rb"[\x20-\x7e]{1,%d}" % MAX_CREDENTIAL_BYTES)
 ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
-# Servers and proxies decode paths differently, so a path carries no encoded
-# separator, control byte or second layer of encoding, and no "..;" segment.
-UNSAFE_ESCAPE = re.compile(r"%2f|%5c|%25|%[01][0-9a-f]|%7f", re.IGNORECASE)
-DOT_SEGMENT = re.compile(r"(?:^|/)(?:\.|%2e){1,2}(?:/|;|$)", re.IGNORECASE)
+ROUTE = re.compile(r"/[A-Za-z0-9/._~-]*")
+
+
+def plain_route(path: str) -> bool:
+    """Keep the path used for prefix matching independent of URL decoding."""
+    return bool(ROUTE.fullmatch(path)) and "//" not in path and not {".", ".."}.intersection(path.split("/"))
 
 
 class AddressBlocked(OSError):
@@ -68,22 +74,27 @@ class Credential:
     def parse(cls, value: object) -> "Credential":
         row = fields(value, {"header", "file"}, "endpoint credential")
         header, path = text(row["header"], "credential header"), Path(text(row["file"], "credential file"))
-        if not HEADER_NAME.fullmatch(header.encode()) or header.lower() in PROGRAM_HEADERS:
+        if not HEADER_NAME.fullmatch(header.encode()) or header.lower() in PROGRAM_HEADERS | TRANSPORT_HEADERS:
             raise ContractError("credential requires a valid owner-only header")
         if not path.is_absolute():
             raise ContractError("credential file must be absolute")
-        return cls(header, path)
+        if not path.name or path.name == ".." or path.is_symlink():
+            raise ContractError("credential requires a non-symlink file")
+        try:
+            parent = path.parent.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise ContractError("cannot resolve credential parent") from error
+        return cls(header, parent / path.name)
 
     def data(self) -> dict:
         return {"header": self.header, "file": str(self.file)}
 
     def read_value(self) -> str:
         """Read the secret at dispatch; it never enters enrollment or audit records."""
-        fd = os.open(self.file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise OSError("credential must be a regular file")
-            value = source.read(MAX_CREDENTIAL_BYTES + 1).rstrip(b"\r\n")
+        try:
+            value = read_regular(Path("/"), str(self.file.relative_to("/")), MAX_CREDENTIAL_BYTES).rstrip(b"\r\n")
+        except ContractError:
+            raise OSError("cannot read enrolled credential file") from None
         if not CREDENTIAL_VALUE.fullmatch(value):
             raise OSError("credential is not a bounded header value")
         return value.decode("ascii")
@@ -123,7 +134,7 @@ class Endpoint:
         row = fields(value, {"origin", "path_prefix", "methods"} | optional, "HTTP endpoint")
         origin = ORIGIN.fullmatch(text(row["origin"], "endpoint origin"))
         prefix = text(row["path_prefix"], "endpoint path prefix")
-        if origin is None or not prefix.startswith("/") or DOT_SEGMENT.search(prefix) or "?" in prefix:
+        if origin is None or len(prefix) > MAX_URL_BYTES or not plain_route(prefix):
             raise ContractError("endpoint requires an exact origin and a plain path prefix")
         if type(row["methods"]) is not list or not row["methods"]:
             raise ContractError("endpoint must list its permitted methods")
@@ -166,8 +177,7 @@ class Endpoint:
             raise EffectDenied("URL port is invalid") from error
         if (scheme, host, number) != (self.scheme, self.host, self.port):
             raise EffectDenied("URL does not match its enrolled origin")
-        if (not path.startswith(self.path_prefix) or DOT_SEGMENT.search(path) or UNSAFE_ESCAPE.search(path)
-                or "%" in ESCAPE.sub("", path + query)):
+        if not path.startswith(self.path_prefix) or not plain_route(path) or "%" in ESCAPE.sub("", query):
             raise EffectDenied("URL path is outside its enrolled prefix")
         if request.method not in self.methods:
             raise EffectDenied("method is not enrolled for this endpoint")
@@ -318,19 +328,32 @@ class HttpTransport:
             return sock
         raise failure
 
-    def send(self, call: AuthorizedCall) -> Delivery:
+    def send(self, call: AuthorizedCall, *, until: float | None = None, expires: int | None = None) -> Delivery:
         """Send once. Failures become values; the host never retries a call."""
-        deadline = Deadline(self.timeout)
-        connection = http.client.HTTPConnection(call.host, call.port, timeout=self.timeout)
+        seconds = self.timeout if until is None else min(self.timeout, until - time.monotonic())
+        if expires is not None:
+            seconds = min(seconds, expires - time.time())
+        if seconds <= 0:
+            return Delivery(HttpFailure.TIMEOUT, False)
+        deadline = Deadline(seconds)
+        connection = http.client.HTTPConnection(call.host, call.port, timeout=seconds)
+        connection.default_port = DEFAULT_PORTS["https" if call.secure else "http"]
         sent = False
         deadline.timer.start()
         try:
             try:
                 connection.sock = self._connect(call, deadline)
+                if expires is not None and time.time() >= expires:
+                    return Delivery(HttpFailure.TIMEOUT, False)
+                connection.sock.settimeout(deadline.get_remaining())
                 sent = True
                 connection.request(call.method.value, call.path, body=call.body or None,
                                    headers={**dict(call.headers), "Connection": "close"})
                 response = connection.getresponse()
+                # http.client handles 100 Continue, but can return other 1xx
+                # responses before a final status. Do not treat them as final.
+                if not 200 <= response.status <= 599:
+                    return Delivery(HttpFailure.BROKEN, True)
                 body = response.read(MAX_BODY_BYTES + 1)
             except AddressBlocked:
                 return Delivery(HttpFailure.UNREACHABLE, False, blocked=True)
@@ -345,7 +368,7 @@ class HttpTransport:
             if len(body) > MAX_BODY_BYTES:
                 return Delivery(HttpFailure.OVERSIZED, True)
             # A read past a closed connection returns short without raising.
-            if response.length or not 100 <= response.status <= 999:
+            if response.length:
                 return Delivery(HttpFailure.BROKEN, True)
             return Delivery(HttpResponse(response.status, body), True)
         finally:

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLEAN_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "TMPDIR": "/tmp"}
 MAX_FRAME = 8 * 1024 * 1024
 MAX_STREAM = 128 * 1024 * 1024
+DEFAULT_SESSION_SECONDS = 600
 
 
 class SessionFailure(str, Enum):
@@ -67,7 +68,7 @@ def stage_runtime(destination: Path):
 class PiSession:
     def __init__(self, authority: Path, enrollment: str, root: Path, brief: str,
                  *, scenario: object | None = None, provider: Provider | None = None,
-                 deadline: float = 300, files: dict[str, bytes] | None = None):
+                 deadline: float = DEFAULT_SESSION_SECONDS, files: dict[str, bytes] | None = None):
         """Prepare a fresh public guest view, retaining authority outside the namespace."""
         if (scenario is None) == (provider is None):
             raise ContractError("select one explicit scenario or owner inference provider")

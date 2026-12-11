@@ -3,7 +3,7 @@ export const LIMITS = Object.freeze({ program: 16384, file: 65536, result: 13107
   task: 2097152, scenario: 262144, brief: 32768, answer: 65536,
   context: 4194304, frame: 8388608, stream: 134217728, response: 4194304,
   turns: 12, proposals: 24 });
-export const TIMEOUTS = Object.freeze({ inference: 280000, result: 180000,
+export const TIMEOUTS = Object.freeze({ inference: 280000, result: 370000,
   poll: 25, session: 590000 });
 
 export function object(value) {

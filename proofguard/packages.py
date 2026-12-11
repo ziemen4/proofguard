@@ -14,7 +14,7 @@ from bendspec.model import Bundle, ContractError, Project, Source, canonical, co
 from bendspec.workspace import Authority, read_regular
 
 from .admission import BendAdmission, ProgramAdmission
-from .audit import Audit, durable_directory, publish
+from .audit import Audit, durable_directory, overlaps, publish
 from .context import ExecutionContext, decode_owner_data, decode_snapshot
 from .encoding import commitment, encode
 from .gateway import Gateway, Session
@@ -67,7 +67,11 @@ def parse_session(value: object) -> Session:
         destinations.append(path.parent.resolve(strict=True) / path.name)
     if len(set(destinations)) != len(destinations):
         raise ContractError("write destinations must identify distinct resources")
-    return Session(identifier, row["expires"], "", tuple(destinations), parse_endpoints(row.get("endpoints", [])))
+    endpoints = parse_endpoints(row.get("endpoints", []))
+    if any(overlaps(path, endpoint.credential.file) for path in destinations
+           for endpoint in endpoints if endpoint.credential is not None):
+        raise ContractError("write destinations cannot overlap HTTP credentials")
+    return Session(identifier, row["expires"], "", tuple(destinations), endpoints)
 
 
 @dataclass(frozen=True)
@@ -176,6 +180,8 @@ class Enrollment:
         parsed = parse_session(row["session"])
         if [str(path) for path in parsed.destinations] != row["session"]["destinations"]:
             raise ContractError("destination parents changed since owner enrollment")
+        if [endpoint.data() for endpoint in parsed.endpoints] != row["session"].get("endpoints", []):
+            raise ContractError("HTTP endpoint paths changed since owner enrollment")
         inputs = decode_inputs(row["inputs_base64"])
         owners = [decode_owner_data(plugin["owner_data"]) if "owner_data" in plugin else None for plugin in row["plugins"]]
         context = ExecutionContext(inputs, tuple(owner for owner, plugin in zip(owners, row["plugins"])

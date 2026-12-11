@@ -24,7 +24,7 @@ async function syncDirectory(directory) {
 export function validateResult(result, proposal, sourceId) {
   const fields = ['schema', 'proposal', 'status', 'reason', 'source_id', 'check_id', 'diagnostics', 'archive_durable'];
   if (!keys(result, fields) || result.schema !== 1 || result.proposal !== proposal || result.source_id !== sourceId ||
-      !['completed', 'rejected', 'uncertain'].includes(result.status) ||
+      !['completed', 'rejected', 'stopped', 'uncertain'].includes(result.status) ||
       ![null, true, false].includes(result.archive_durable) ||
       !(result.check_id === null || /^[0-9a-f]{64}$/.test(result.check_id)) ||
       !(result.reason === null || boundedText(result.reason, 1024)) ||

@@ -29,9 +29,9 @@ any plugin verifier: BendTT checks the laws over its facts, not the verifier's c
 
 ## Behavior to plan for
 
-- Each file write is atomic, but a run is not. If anything fails after the first
-  effect began, the result is `uncertain` and the owner checks the files and
-  endpoints.
+- Each file write is atomic, but a run is not. Known effects stand if a run
+  stops early. An ambiguous effect or an incomplete audit can require owner
+  reconciliation.
 - A sent call cannot be undone, and a timeout after sending is `uncertain`: the
   server may have acted on it.
 - Labels and laws can keep data from reaching an endpoint, but a response is still

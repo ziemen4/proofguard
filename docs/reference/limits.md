@@ -19,7 +19,7 @@
 | Execution time | 60 seconds per step, 300 seconds per run |
 | HTTP endpoints | 16 |
 | Calls per run | 8 |
-| Call time | 10 seconds, from name resolution to the last response byte |
+| Call time | Up to 10 seconds, within the execution and session deadlines, from name resolution to the last response byte |
 | URL | 4,096 bytes of ASCII |
 | Request headers set by the program | 16, values up to 1,024 bytes, 8,192 bytes in total |
 | Request and response bodies | 65,536 bytes each; a larger response reaches the program as `PGHttpOversized` |

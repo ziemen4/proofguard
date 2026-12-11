@@ -116,6 +116,7 @@ class Run:
     call that already happened is never sent a second time.
     """
 
+    deadline: float = 0
     request_id: str | None = None
     history: list[Exchange] = field(default_factory=list)
     completed: list[tuple[int, str]] = field(default_factory=list)
@@ -250,10 +251,18 @@ class Gateway:
                           commitment("request-step-v1", bytes.fromhex(run.request_id), actions))
         self.audit.store({**record, "request_id": run.request_id})
 
-    def _replace_file(self, write: Write, run: Run) -> None:
-        """Publish one complete payload through an atomic replacement."""
+    def _remaining(self, run: Run) -> float:
+        """Check both clocks before an effect can start."""
         if time.time() >= self.session.expires:
             raise GatewayError("session expired before effect")
+        remaining = run.deadline - time.monotonic()
+        if remaining <= 0:
+            raise GatewayError("execution deadline exceeded")
+        return remaining
+
+    def _replace_file(self, write: Write, run: Run) -> None:
+        """Publish one complete payload through an atomic replacement."""
+        self._remaining(run)
         destination = self.session.destinations[write.capability]
         # Each replacement publishes one complete payload. Concurrent
         # authorized submissions have last-writer-wins semantics, not CAS.
@@ -265,6 +274,7 @@ class Gateway:
                 os.fsync(output.fileno())
             # The rename is the first change to a destination; a failure while
             # preparing the temporary file leaves every file unchanged.
+            self._remaining(run)
             run.dispatched = run.in_flight = True
             os.replace(temporary, destination)
             sync_directory(destination.parent)
@@ -276,8 +286,7 @@ class Gateway:
 
     def _dispatch_call(self, step: Step, call: AuthorizedCall, run: Run, prepared: Prepared) -> None:
         """Send one call under a durable record; its response stays in this run."""
-        if time.time() >= self.session.expires:
-            raise GatewayError("session expired before effect")
+        self._remaining(run)
         sequence = len(run.history)
         request = commit_request(step.request)
         # A crash leaves this record without a finish: delivery is then unknown,
@@ -285,9 +294,10 @@ class Gateway:
         self.audit.store({"schema": 1, "kind": "http_started", "session": self.session.identifier,
                           "intent_id": prepared.intent_id, "request_id": run.request_id, "sequence": sequence,
                           "endpoint": step.request.endpoint, "request": request})
+        # DNS and TLS must fit in the same window as sending the request.
         wrote = run.dispatched
         run.dispatched = run.in_flight = True
-        delivery = self.transport.send(call)
+        delivery = self.transport.send(call, until=run.deadline, expires=self.session.expires)
         response = delivery.result if isinstance(delivery.result, HttpResponse) else None
         self.audit.store({"schema": 1, "kind": "http_finished", "session": self.session.identifier,
                           "intent_id": prepared.intent_id, "request_id": run.request_id, "sequence": sequence,
@@ -308,12 +318,10 @@ class Gateway:
         without PGHttp is a single step, so it dispatches nothing until all of
         it has been evaluated and every guard has accepted.
         """
-        deadline = time.monotonic() + RUN_SECONDS
+        run.deadline = time.monotonic() + RUN_SECONDS
         while True:
             run.step, run.done = run.step + 1, 0
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise GatewayError("execution deadline exceeded")
+            remaining = self._remaining(run)
             result = self.admission.execute_program(prepared.program, min(STEP_SECONDS, remaining),
                                                     context=self.context, history=tuple(run.history))
             step = result if isinstance(result, Step) else None
@@ -335,12 +343,14 @@ class Gateway:
         if time.time() >= session.expires:
             raise GatewayError("session expired during checking")
         run = Run()
+        execution_finished = False
         try:
             self.audit.store({"schema": 1, "kind": "execution_started", "session": session.identifier,
                               "intent_id": intent_id, "check_id": prepared.check_id, "proposal": proposal})
             if time.time() >= session.expires:
                 raise GatewayError("session expired before application execution")
             self._execute(prepared, run)
+            execution_finished = True
             if run.in_doubt:
                 raise GatewayError("a sent call may have reached its server")
             receipt = WriteReceipt(run.request_id, session.identifier, self.admission.contract.identity,
@@ -351,7 +361,7 @@ class Gateway:
         except (OSError, GatewayError, ValueError) as exc:
             # A failure between effects leaves every outcome known: the run
             # stopped. One while an effect was in flight leaves that one unknown.
-            stopped = run.dispatched and not run.in_doubt and not run.in_flight
+            stopped = run.dispatched and not execution_finished and not run.in_doubt and not run.in_flight
             in_doubt = (*run.in_doubt, *([run.next_effect] if run.in_flight else []))
             position = {"stopped_at": list(run.next_effect)} if stopped else {
                 "in_doubt": [list(item) for item in in_doubt]} if run.dispatched else {}

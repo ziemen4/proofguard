@@ -156,13 +156,15 @@ refused.
 
 - A program can set only `Accept`, `Accept-Language`, `Content-Type`, `If-Match`
   and `If-None-Match`. An endpoint's `credential` names a header and a file; the
-  gateway reads the file at dispatch and adds the header itself, so the secret never
-  reaches the program, the agent or the audit log.
+  gateway reads the file at dispatch and adds the header. The secret is not added
+  to program inputs or the audit log. The owner must trust a credentialed
+  endpoint not to echo its secret in a response.
 - The gateway resolves the host and connects only to an address it checked. It
   refuses loopback and private addresses unless the endpoint sets
   `private_network`, and always refuses link-local (including cloud metadata
-  services), multicast and reserved ones. Redirects are not followed: a 3xx reaches the program as a
-  response.
+  services), multicast and reserved ones. Address denial sends no request and
+  returns an unreachable result. Any earlier writes in the step stand. Redirects are not followed. A 3xx reaches the program
+  as a response.
 - Each call is sent once. Network failures reach the program as `PGHttpFailed`.
   A timeout or a broken connection after the request was sent leaves the result
   `uncertain`, because the server may have acted on it.
@@ -184,13 +186,13 @@ Each result file holds `schema`, `proposal`, `status`, `reason`, `source_id`,
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `completed` | none | The program ended and every effect was performed. |
+| `completed` | none | The program ended with a known outcome for each effect attempt. It may have handled a failed call. |
 | `rejected` | `invalid_program_source` | The file could not be read as a proposal: a link, FIFO, empty or non-UTF-8 file, or one that changed while being read. |
 | `rejected` | `mandatory_obligation_failed` | Verification failed. Syntax and type errors from the foundation check come with the checker's diagnostics; a plugin failure only says `Program rejected by gateway verification.` |
 | `rejected` | `execution_refused` | The program was accepted but stopped before any effect: `PGAbort`, a guard veto or changed step, an evaluator error or timeout, or a write or call the enrollment does not allow. |
 | `rejected` | `session_unavailable` | The session expired before checking, or something the enrollment pinned changed, such as a plugin's verifier. |
 | `stopped` | `stopped_after_effects` | The program stopped between effects, after some had been performed: `PGAbort`, a guard veto, a denied write or call, an evaluator error or the deadline. Every performed effect is known and stands; the rest of the step was not performed. |
-| `uncertain` | `owner_reconciliation_required` | Something failed while an effect was being performed, or a sent call got no answer. That effect may have happened; the owner checks the files and endpoints. |
+| `uncertain` | `owner_reconciliation_required` | Something failed while an effect was being performed, or a sent call got no answer. That effect may have happened. A failure recording completion can also require reconciliation with no effect in doubt. |
 
 Nothing is performed for any `rejected` result.
 

@@ -36,7 +36,7 @@ A plugin with bindings and a guard that takes owner data is selected like this:
 | `plugins[].owner_data` | Private tree for the plugin's guard. Present (even `null`) when the guard takes `PGOwnerContext`; omitted when it takes only `inputs`. See [Owner data](#owner-data). |
 | `inputs_base64` | Private input snapshots; `main` reads them by index. |
 | `session.identifier` | Names the session's state and audit directory. Enrollments that reuse it share proposal claims and audit. |
-| `session.expires` | Unix time in seconds. Checked before execution and before each write. |
+| `session.expires` | Unix time in seconds. The gateway checks it before execution and before writes and HTTP transmission. |
 | `session.destinations` | Absolute file paths; programs write to them by index. Parent directories must exist. |
 | `session.endpoints` | Optional HTTP endpoints; programs call them by index. See [HTTP endpoints](#http-endpoints). |
 
@@ -47,9 +47,9 @@ Enrollment prints `{"schema": 1, "enrollment_id": "…", "contract_id": "…"}`.
 | Field | Meaning |
 | --- | --- |
 | `origin` | `http` or `https`, host and optional port. A call's URL must have exactly this origin. |
-| `path_prefix` | The URL path must start with it. Paths with `.` or `..` segments, encoded `/`, `\` or `%`, or control bytes are refused. |
+| `path_prefix` | The URL path must start with it. Use plain URL path characters (letters, digits, `-`, `.`, `_`, `~` and `/`). Dot segments, repeated slashes, path parameters and percent escapes in paths are refused. Queries may contain valid percent escapes. |
 | `methods` | Any of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`. |
-| `credential` | Optional `{header, file}`. At each call the gateway reads the file and adds its contents as that header. The file stays outside every sandbox mount. |
+| `credential` | Optional `{header, file}`. At each call the gateway reads the file and adds its contents as that header. The canonical file path stays outside sandbox mounts and enrolled write destinations. Transport and program header names are reserved. |
 | `private_network` | Optional, default `false`. `true` allows loopback and private addresses, for local services. |
 
 Endpoints must be distinct and are part of the enrollment, so changing one needs a
