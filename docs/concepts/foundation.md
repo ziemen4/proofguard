@@ -147,7 +147,8 @@ filesystem with a quota if the agent should not be able to fill the disk.
 
 The gateway also keeps an append-only audit log in the owner's directory: each
 check, each attempt, the planned writes, each call's request digest and response
-status, each command's argument digest and exit status, and the outcome. Owner credentials are never recorded.
+status, each command's argument digest and exit status, and the outcome. The
+gateway does not record HTTP credential file contents.
 
 ## HTTP calls
 
@@ -159,13 +160,15 @@ refused.
 
 - A program can set only `Accept`, `Accept-Language`, `Content-Type`, `If-Match`
   and `If-None-Match`. An endpoint's `credential` names a header and a file; the
-  gateway reads the file at dispatch and adds the header itself, so the secret never
-  reaches the program, the agent or the audit log.
+  gateway reads the file at dispatch and adds the header. The secret is not added
+  to program inputs or the audit log. The owner must trust a credentialed
+  endpoint not to echo its secret in a response.
 - The gateway resolves the host and connects only to an address it checked. It
   refuses loopback and private addresses unless the endpoint sets
   `private_network`, and always refuses link-local (including cloud metadata
-  services), multicast and reserved ones. Redirects are not followed: a 3xx reaches the program as a
-  response.
+  services), multicast and reserved ones. Address denial sends no request and
+  returns an unreachable result. Any earlier writes in the step stand. Redirects are not followed. A 3xx reaches the program
+  as a response.
 - Each call is sent once. Network failures reach the program as `PGHttpFailed`.
   A timeout or a broken connection after the request was sent leaves the result
   `uncertain`, because the server may have acted on it.
@@ -181,7 +184,7 @@ The owner enrolls up to 16 command templates in `session.commands`. A template f
 the program, by absolute path, and its arguments; the program the agent wrote fills
 only the template's slots, one `PGArg` per slot. A slot takes one of a fixed list of
 values, or text from a fixed character set up to a length. Text cannot be empty or
-start with `-`, so it cannot act as an option. The gateway checks every argument at
+start with `-`. Check how the enrolled command interprets its arguments. The gateway checks every argument at
 dispatch.
 
 - The gateway executes the program directly, never through a shell, with empty
@@ -217,13 +220,13 @@ Each result file holds `schema`, `proposal`, `status`, `reason`, `source_id`,
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `completed` | none | The program ended and every effect was performed. |
+| `completed` | none | The program ended with a known outcome for each effect attempt. It may have handled a failed call or command. |
 | `rejected` | `invalid_program_source` | The file could not be read as a proposal: a link, FIFO, empty or non-UTF-8 file, or one that changed while being read. |
 | `rejected` | `mandatory_obligation_failed` | Verification failed. Syntax and type errors from the foundation check come with the checker's diagnostics; a plugin failure only says `Program rejected by gateway verification.` |
 | `rejected` | `execution_refused` | The program was accepted but stopped before any effect: `PGAbort`, a guard veto or changed step, an evaluator error or timeout, or a write, call or command the enrollment does not allow. |
 | `rejected` | `session_unavailable` | The session expired before checking, or something the enrollment pinned changed, such as a plugin's verifier. |
 | `stopped` | `stopped_after_effects` | The program stopped between effects, after some had been performed: `PGAbort`, a guard veto, a denied write, call or command, an evaluator error or the deadline. Every performed effect is known and stands; the rest of the step was not performed. |
-| `uncertain` | `owner_reconciliation_required` | Something failed while an effect was being performed, a sent call got no answer, or a command timed out or left a process running. That effect may have happened; the owner checks the files, endpoints and what the command changes. |
+| `uncertain` | `owner_reconciliation_required` | Something failed while an effect was being performed, a sent call got no answer, or a command timed out or left a process running. That effect may have happened. A failure recording completion can also require reconciliation with no effect in doubt. |
 
 Nothing is performed for any `rejected` result.
 

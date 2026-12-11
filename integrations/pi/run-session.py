@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "bend-spec")]
 
-from integrations.pi.owner import PiSession, Provider, SessionFailure, SupervisionError
+from integrations.pi.owner import DEFAULT_SESSION_SECONDS, PiSession, Provider, SessionFailure, SupervisionError
 from proofguard.session import ContractError
 
 
@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--auth-dir", type=Path)
     parser.add_argument("--provider")
     parser.add_argument("--model")
-    parser.add_argument("--deadline", type=float, default=300)
+    parser.add_argument("--deadline", type=float, default=DEFAULT_SESSION_SECONDS)
     args = parser.parse_args()
     provider = None
     if args.scenario:

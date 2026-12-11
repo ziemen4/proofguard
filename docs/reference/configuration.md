@@ -40,7 +40,7 @@ A plugin with bindings and a guard that takes owner data is selected like this:
 | `plugins[].owner_data` | Private tree for the plugin's guard. Present (even `null`) when the guard takes `PGOwnerContext`; omitted when it takes only `inputs`. See [Owner data](#owner-data). |
 | `inputs_base64` | Private input snapshots; `main` reads them by index. |
 | `session.identifier` | Names the session's state and audit directory. Enrollments that reuse it share proposal claims and audit. |
-| `session.expires` | Unix time in seconds. Checked before execution and before each write. |
+| `session.expires` | Unix time in seconds. The gateway checks it before execution and before writes, HTTP transmission and command launch. |
 | `session.destinations` | Absolute file paths; programs write to them by index. Parent directories must exist. |
 | `session.endpoints` | Optional HTTP endpoints; programs call them by index. See [HTTP endpoints](#http-endpoints). |
 | `session.commands` | Optional command templates; programs run them by index. See [Commands](#commands). |
@@ -52,9 +52,9 @@ Enrollment prints `{"schema": 1, "enrollment_id": "…", "contract_id": "…"}`.
 | Field | Meaning |
 | --- | --- |
 | `origin` | `http` or `https`, host and optional port. A call's URL must have exactly this origin. |
-| `path_prefix` | The URL path must start with it. Paths with `.` or `..` segments, encoded `/`, `\` or `%`, or control bytes are refused. |
+| `path_prefix` | The URL path must start with it. Use plain URL path characters (letters, digits, `-`, `.`, `_`, `~` and `/`). Dot segments, repeated slashes, path parameters and percent escapes in paths are refused. Queries may contain valid percent escapes. |
 | `methods` | Any of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`. |
-| `credential` | Optional `{header, file}`. At each call the gateway reads the file and adds its contents as that header. The file stays outside every sandbox mount. |
+| `credential` | Optional `{header, file}`. At each call the gateway reads the file and adds its contents as that header. The canonical file path stays outside sandbox mounts and enrolled write destinations. Transport and program header names are reserved. |
 | `private_network` | Optional, default `false`. `true` allows loopback and private addresses, for local services. |
 
 Endpoints must be distinct and are part of the enrollment, so changing one needs a
@@ -71,8 +71,12 @@ for example to rotate a short-lived token, without enrolling again.
 | `cwd` | Optional absolute working directory, default `/`. |
 | `env` | Optional map of environment variables; the command gets these and nothing else. |
 
-The command runs as the worker's user. `env` is stored in the enrollment record and
-a command can print it into output the program reads, so keep secrets out of it.
+The command runs as the worker's user. Keep secrets out of the template, including
+fixed arguments, slot choices and environment values. All are stored in the
+enrollment record and may appear in command output. Enrollment records the resolved executable path. At startup the worker checks
+that the path still resolves to the same location, then uses that location for
+both the mount check and launch. This pins the path, not the executable bytes.
+Keep the executable and its dependencies under owner control.
 
 Enrollment refuses a template whose program is a write destination. For programs
 that run their arguments as code (shells, interpreters, `env`, `xargs`, `git`,

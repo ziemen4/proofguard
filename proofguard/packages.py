@@ -14,7 +14,7 @@ from bendspec.model import Bundle, ContractError, Project, Source, canonical, co
 from bendspec.workspace import Authority, read_regular
 
 from .admission import BendAdmission, ProgramAdmission
-from .audit import Audit, durable_directory, publish
+from .audit import Audit, durable_directory, overlaps, publish
 from .context import ExecutionContext, decode_owner_data, decode_snapshot
 from .encoding import commitment, encode
 from .gateway import Gateway, Session
@@ -69,7 +69,11 @@ def parse_session(value: object) -> Session:
     if len(set(destinations)) != len(destinations):
         raise ContractError("write destinations must identify distinct resources")
     destinations = tuple(destinations)
-    return Session(identifier, row["expires"], "", destinations, parse_endpoints(row.get("endpoints", [])),
+    endpoints = parse_endpoints(row.get("endpoints", []))
+    if any(overlaps(path, endpoint.credential.file) for path in destinations
+           for endpoint in endpoints if endpoint.credential is not None):
+        raise ContractError("write destinations cannot overlap HTTP credentials")
+    return Session(identifier, row["expires"], "", destinations, endpoints,
                    parse_commands(row.get("commands", []), destinations))
 
 
@@ -134,6 +138,7 @@ class Enrollment:
             record["session"]["endpoints"] = [endpoint.data() for endpoint in session.endpoints]
         if session.commands:
             record["session"]["commands"] = [command.data() for command in session.commands]
+            record["command_executables"] = [str(command.executable) for command in session.commands]
         record["plugins"] = [{"contract_id": package.identity, "entrypoint": selected["entrypoint"],
                               **{key: selected[key] for key in ("checker", "owner_data") if key in selected}}
                              for package, selected in captured]
@@ -156,8 +161,9 @@ class Enrollment:
         if hashlib.sha256(raw).hexdigest() != record_id:
             raise ContractError("enrollment archive digest mismatch")
         decoded = decode(raw)
+        optional = {"command_executables"} & set(decoded) if type(decoded) is dict else set()
         row = fields(decoded, {"schema", "commitment_nonce", "contract_id", "plugins",
-                                  "inputs_base64", "context_id", "core_id", "toolchain", "session"},
+                                  "inputs_base64", "context_id", "core_id", "toolchain", "session"} | optional,
                      "approved enrollment")
         if type(row["schema"]) is not int or row["schema"] != 1:
             raise ContractError("invalid enrollment schema")
@@ -181,6 +187,10 @@ class Enrollment:
         parsed = parse_session(row["session"])
         if [str(path) for path in parsed.destinations] != row["session"]["destinations"]:
             raise ContractError("destination parents changed since owner enrollment")
+        if [endpoint.data() for endpoint in parsed.endpoints] != row["session"].get("endpoints", []):
+            raise ContractError("HTTP endpoint paths changed since owner enrollment")
+        if [str(command.executable) for command in parsed.commands] != row.get("command_executables", []):
+            raise ContractError("command executable paths changed since owner enrollment")
         inputs = decode_inputs(row["inputs_base64"])
         owners = [decode_owner_data(plugin["owner_data"]) if "owner_data" in plugin else None for plugin in row["plugins"]]
         context = ExecutionContext(inputs, tuple(owner for owner, plugin in zip(owners, row["plugins"])

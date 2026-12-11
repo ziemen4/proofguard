@@ -6,10 +6,11 @@ dispatch. What a template can reach is the owner's decision; enrollment refuses
 only combinations that plainly hand the agent arbitrary execution.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
+import select
 import selectors
 import signal
 import subprocess
@@ -109,7 +110,7 @@ class Slot:
     def accepts(self, value: bytes) -> bool:
         if self.chars is None:
             return value in self.choices
-        # A leading dash would let the value act as an option of the command.
+        # Disallow the usual option prefix. Owners still vet the command's grammar.
         allowed = parse_chars(self.chars)
         return (1 <= len(value) <= self.max_bytes and not value.startswith(b"-")
                 and all(byte in allowed for byte in value))
@@ -123,6 +124,7 @@ class AuthorizedRun:
     environment: tuple[tuple[str, str], ...]
     directory: Path
     timeout: float
+    executable: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,15 @@ class Command:
     timeout: int = DEFAULT_TIMEOUT_SECONDS
     directory: Path = Path("/")
     environment: tuple[tuple[str, str], ...] = ()
+    executable: Path = field(init=False)
+
+    def __post_init__(self) -> None:
+        # The mount check and exec use the same target. Keep argv[0] as
+        # enrolled because some binaries use it to select a mode.
+        try:
+            object.__setattr__(self, "executable", self.program.resolve())
+        except (OSError, RuntimeError) as error:
+            raise ContractError("cannot resolve enrolled executable") from error
 
     @classmethod
     def parse(cls, value: object) -> "Command":
@@ -201,7 +212,7 @@ class Command:
     def check_reach(self, destinations: tuple[Path, ...]) -> None:
         """Refuse templates that plainly let the agent choose the code that runs."""
         written = {path.resolve() for path in destinations}
-        program = self.program.resolve()
+        program = self.executable
         if program in written:
             raise ContractError("a template cannot run a write destination")
         names = {self.program.name, program.name}
@@ -225,7 +236,7 @@ class Command:
         if remaining < self.timeout:
             raise EffectDenied("too little of the run's time is left for this command")
         argv = tuple(run.args[item] if isinstance(item, int) else item for item in self.argv)
-        return AuthorizedRun(argv, self.environment, self.directory, float(self.timeout))
+        return AuthorizedRun(argv, self.environment, self.directory, float(self.timeout), self.executable)
 
 
 def parse_commands(value: object, destinations: tuple[Path, ...]) -> tuple[Command, ...]:
@@ -277,48 +288,69 @@ class CommandRunner:
     """
 
     def run(self, call: AuthorizedRun) -> Finish:
+        deadline = time.monotonic() + call.timeout
         try:
             process = subprocess.Popen(list(call.argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, env=dict(call.environment), cwd=call.directory,
-                                       close_fds=True, start_new_session=True)
+                                       executable=call.executable, close_fds=True, start_new_session=True)
         except OSError:
             # Popen reports a failed exec before returning, so nothing ran.
             return Finish(RunFailure.UNSTARTED, False, False)
-        output, oversized, timed_out = bytearray(), False, False
-        deadline = time.monotonic() + call.timeout
-        with process, selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            while selector.get_map():
-                exited = has_exited(process.pid)
-                remaining = deadline - time.monotonic()
-                if not exited and remaining <= 0:
-                    timed_out = True
-                    break
-                # After exit, read only what is already buffered: a background
-                # descendant that keeps the pipe open must not hold the run.
-                ready = selector.select(0 if exited else min(0.1, remaining))
-                if exited and not ready:
-                    break
-                for key, _ in ready:
-                    data = os.read(key.fd, 65536)
-                    if not data:
-                        selector.unregister(key.fileobj)
-                        continue
-                    if len(output) + len(data) > MAX_OUTPUT_BYTES:
-                        oversized = True
-                    else:
-                        output += data
-            while not timed_out and not has_exited(process.pid):
-                timed_out = time.monotonic() >= deadline
-                time.sleep(0.01)
-            # The unreaped leader keeps the group's ID reserved, so the kill
-            # below cannot reach an unrelated process.
-            lingering = not timed_out and has_other_members(process.pid, process.pid)
+        output = bytearray()
+        oversized = timed_out = lingering = False
+        pipe = process.stdout
+
+        def read_output() -> bool:
+            nonlocal oversized
+            data = os.read(pipe.fileno(), 65536)
+            if len(output) + len(data) > MAX_OUTPUT_BYTES:
+                oversized = True
+            if not oversized:
+                output.extend(data)
+            return bool(data)
+
+        try:
+            os.set_blocking(pipe.fileno(), False)
+            with selectors.DefaultSelector() as selector:
+                selector.register(pipe, selectors.EVENT_READ)
+                while not has_exited(process.pid):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    if selector.select(min(0.05, remaining)) and not read_output():
+                        selector.unregister(pipe)
+                if not timed_out:
+                    lingering = has_other_members(process.pid, process.pid)
+                    # POLLHUP tells us that all pipe writers closed, even if
+                    # buffered output remains. A surviving writer makes the
+                    # result uncertain regardless of the process scan.
+                    if selector.get_map():
+                        poll = select.poll()
+                        poll.register(pipe, select.POLLHUP)
+                        lingering |= not any(flags & select.POLLHUP for _, flags in poll.poll(0))
+                    # Bound the final drain even when bytes keep arriving.
+                    while selector.get_map():
+                        try:
+                            if not read_output():
+                                break
+                        except BlockingIOError:
+                            lingering = True
+                            break
+                        if oversized:
+                            break
+        finally:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+                # The unreaped leader reserves the group's ID until wait().
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired as error:
+                raise OSError("could not reap command") from error
+            finally:
+                pipe.close()
         if timed_out:
             # Killed partway, so what the command changed is unknown.
             return Finish(RunFailure.TIMEOUT, True, True)

@@ -4,10 +4,12 @@ Every command here is a local system binary given a fixed script or arguments.
 """
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from bendspec.model import ContractError
 from proofguard.commands import (MAX_OUTPUT_BYTES, AuthorizedRun, Command, CommandRunner, Slot, parse_commands)
@@ -16,6 +18,7 @@ from proofguard.gateway import EffectUncertain, ExecutionRefused, ExecutionStopp
 from proofguard.plugin import Plugin
 from proofguard.sandbox import AuthorSandbox
 from proofguard.worker import OutboxWorker
+from tests.loopback import LoopbackServer
 
 ROOT = Path(__file__).resolve().parents[2]
 ZERO, ONE = "PGZero{}", "PGNext{PGZero{}}"
@@ -121,6 +124,12 @@ class TemplateTests(unittest.TestCase):
             with self.subTest(args=args, remaining=remaining), self.assertRaises(EffectDenied):
                 command.authorize(CommandRun(0, args), remaining)
 
+    def test_authorized_run_uses_the_same_resolved_program_as_enrollment(self):
+        command = Command.parse({"argv": ["/bin/sh", "-c", "printf ok"]})
+        call = command.authorize(CommandRun(0, ()), 60)
+        self.assertEqual(call.executable, command.program.resolve())
+        self.assertEqual(call.argv[0], b"/bin/sh")
+
 
 class RunnerTests(unittest.TestCase):
     def test_exit_status_and_combined_output_are_returned(self):
@@ -142,6 +151,13 @@ class RunnerTests(unittest.TestCase):
     def test_a_missing_program_never_starts(self):
         finish = CommandRunner().run(authorized("/nonexistent/program"))
         self.assertEqual((finish.result, finish.started, finish.ambiguous), (RunFailure.UNSTARTED, False, False))
+
+    def test_cleanup_runs_even_when_output_supervision_fails(self):
+        with patch("proofguard.commands.selectors.DefaultSelector", side_effect=OSError("selector unavailable")), \
+                patch("proofguard.commands.os.killpg", wraps=os.killpg) as kill:
+            with self.assertRaisesRegex(OSError, "selector unavailable"):
+                CommandRunner().run(authorized("/bin/sleep", "10"))
+        kill.assert_called_once()
 
     def test_a_timeout_kills_the_group_and_is_ambiguous(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -175,12 +191,15 @@ class GatewayTests(unittest.TestCase):
         self.owner.mkdir()
         self.first, self.second, self.log = self.root / "first", self.root / "second", self.root / "log"
 
-    def enroll(self, commands):
-        enrollment = Plugin.load(ROOT / "tests/fixtures/run").enroll(
+    def enrollment(self, commands, endpoints=()):
+        return Plugin.load(ROOT / "tests/fixtures/run").enroll(
             self.owner, inputs_base64=[],
             session={"identifier": "run", "expires": int(time.time()) + 300,
-                     "destinations": [str(self.first), str(self.second)], "commands": commands})
-        return enrollment.build_gateway(self.owner)
+                     "destinations": [str(self.first), str(self.second)], "commands": commands,
+                     "endpoints": list(endpoints)})
+
+    def enroll(self, commands, endpoints=()):
+        return self.enrollment(commands, endpoints).build_gateway(self.owner)
 
     def records(self, gateway, kind):
         rows = [json.loads(path.read_text()) for path in gateway.audit.root.glob("*.json")]
@@ -205,6 +224,52 @@ class GatewayTests(unittest.TestCase):
         gateway.submit(REPORT.replace("PGZero{}, output", f"{ONE}, output") + "def main(inputs):\n  "
                        f'PGWrite{{{ZERO}, pg_text("before"), {run(ZERO)}}}\n')
         self.assertEqual((self.log.read_bytes(), self.second.read_bytes()), (b"before", b"ok"))
+
+    def test_time_spent_archiving_can_prevent_command_launch(self):
+        gateway = self.enroll([script("printf ok")])
+        store = gateway.audit.store
+        clock = [time.time()]
+
+        def store_with_clock(record):
+            result = store(record)
+            if record.get("kind") == "run_started":
+                clock[0] = gateway.session.expires - 1
+            return result
+
+        program = REPORT + f'def main(inputs):\n  PGWrite{{{ONE}, pg_text("kept"), {run(ZERO)}}}\n'
+        with patch.object(gateway.audit, "store", side_effect=store_with_clock), \
+                patch("proofguard.gateway.time.time", side_effect=lambda: clock[0]), \
+                patch.object(gateway.runner, "run") as launch:
+            with self.assertRaises(ExecutionStopped) as stopped:
+                gateway.submit(program)
+        launch.assert_not_called()
+        self.assertEqual(stopped.exception.stopped_at, (1, 2))
+        self.assertEqual(self.second.read_bytes(), b"kept")
+        record, = self.records(gateway, "run_finished")
+        self.assertFalse(record["started"])
+
+    def test_mixed_effect_history_replays_each_result_without_redispatch(self):
+        with LoopbackServer() as server:
+            program = f"""def done(response: PGResponse) -> PGIO:
+  match response:
+    case PGResponse{{status, body}}: pg_write({ZERO}, body)
+    case PGHttpFailed{{failure}}: PGAbort{{}}
+
+def call_again(result: PGExit) -> PGIO:
+  PGHttp{{pg_get({ZERO}, pg_text("{server.origin}/after")), done}}
+
+def after_http(response: PGResponse) -> PGIO:
+  PGRun{{{ZERO}, PGNoArgs{{}}, call_again}}
+
+def main(inputs):
+  PGHttp{{pg_get({ZERO}, pg_text("{server.origin}/before")), after_http}}
+"""
+            gateway = self.enroll([script(f"printf run >> {self.log}")], [server.endpoint()])
+            receipt = gateway.submit(program)
+            self.assertEqual([request.path for request in server.requests], ["/before", "/after"])
+        self.assertEqual(self.first.read_bytes(), b"public answer")
+        self.assertEqual(self.log.read_bytes(), b"run")
+        self.assertEqual((len(receipt.calls), len(receipt.commands)), (2, 1))
 
     def test_the_program_branches_on_the_exit_status(self):
         gateway = self.enroll([script("exit 3")])
@@ -252,6 +317,17 @@ class GatewayTests(unittest.TestCase):
         program = self.root / "outbox" / "tool"
         with self.assertRaises(ContractError):
             OutboxWorker(self.enroll([{"argv": [str(program)]}]), self.root / "outbox", self.root / "results")
+
+    def test_an_owner_executable_path_change_requires_new_enrollment(self):
+        tool = self.root / "tool"
+        tool.symlink_to("/usr/bin/printf")
+        enrolled = self.enrollment([{"argv": [str(tool), "ok"]}])
+        self.assertEqual(enrolled.build_gateway(self.owner).session.commands[0].executable,
+                         Path("/usr/bin/printf").resolve())
+        tool.unlink()
+        tool.symlink_to("/usr/bin/true")
+        with self.assertRaisesRegex(ContractError, "executable paths changed"):
+            enrolled.build_gateway(self.owner)
 
     def test_a_command_that_cannot_start_is_no_effect(self):
         gateway = self.enroll([{"argv": [str(self.root / "missing")]}])

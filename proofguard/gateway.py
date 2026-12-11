@@ -92,7 +92,7 @@ class Session:
 
     def get_programs(self) -> tuple[Path, ...]:
         """List the enrolled programs: the agent may see them but never write them."""
-        return tuple(path for command in self.commands for path in (command.program, command.program.resolve()))
+        return tuple(path for command in self.commands for path in (command.program, command.executable))
 
 
 @dataclass(frozen=True)
@@ -125,6 +125,7 @@ class Run:
     call or command that already happened is never performed a second time.
     """
 
+    deadline: float = 0
     request_id: str | None = None
     history: list[Exchange] = field(default_factory=list)
     completed: list[tuple[int, str]] = field(default_factory=list)
@@ -231,7 +232,8 @@ class Gateway:
                                 bytes.fromhex(commitment("destinations", *(str(p).encode() for p in session.destinations))),
                                 *(canonical(endpoint.data()) for endpoint in session.endpoints),
                                 # Absent without commands, so earlier intents keep their identity.
-                                *((bytes.fromhex(commitment("commands", *(canonical(command.data())
+                                *((bytes.fromhex(commitment("commands", *(canonical(
+                                    {"template": command.data(), "executable": str(command.executable)})
                                                                           for command in session.commands))),)
                                   if session.commands else ()))
         return Prepared(intent_id, source_id, check_id, program)
@@ -285,10 +287,18 @@ class Gateway:
                           commitment("request-step-v1", bytes.fromhex(run.request_id), actions))
         self.audit.store({**record, "request_id": run.request_id})
 
-    def _replace_file(self, write: Write, run: Run) -> None:
-        """Publish one complete payload through an atomic replacement."""
+    def _remaining(self, run: Run) -> float:
+        """Check both clocks before an effect can start."""
         if time.time() >= self.session.expires:
             raise GatewayError("session expired before effect")
+        remaining = run.deadline - time.monotonic()
+        if remaining <= 0:
+            raise GatewayError("execution deadline exceeded")
+        return remaining
+
+    def _replace_file(self, write: Write, run: Run) -> None:
+        """Publish one complete payload through an atomic replacement."""
+        self._remaining(run)
         destination = self.session.destinations[write.capability]
         # Each replacement publishes one complete payload. Concurrent
         # authorized submissions have last-writer-wins semantics, not CAS.
@@ -300,6 +310,7 @@ class Gateway:
                 os.fsync(output.fileno())
             # The rename is the first change to a destination; a failure while
             # preparing the temporary file leaves every file unchanged.
+            self._remaining(run)
             run.dispatched = run.in_flight = True
             os.replace(temporary, destination)
             sync_directory(destination.parent)
@@ -311,8 +322,7 @@ class Gateway:
 
     def _dispatch_call(self, step: Step, call: AuthorizedCall, run: Run, prepared: Prepared) -> None:
         """Send one call under a durable record; its response stays in this run."""
-        if time.time() >= self.session.expires:
-            raise GatewayError("session expired before effect")
+        self._remaining(run)
         sequence = len(run.history)
         request = commit_request(step.action)
         # A crash leaves this record without a finish: delivery is then unknown,
@@ -320,9 +330,10 @@ class Gateway:
         self.audit.store({"schema": 1, "kind": "http_started", "session": self.session.identifier,
                           "intent_id": prepared.intent_id, "request_id": run.request_id, "sequence": sequence,
                           "endpoint": step.action.endpoint, "request": request})
+        # DNS and TLS must fit in the same window as sending the request.
         wrote = run.dispatched
         run.dispatched = run.in_flight = True
-        delivery = self.transport.send(call)
+        delivery = self.transport.send(call, until=run.deadline, expires=self.session.expires)
         response = delivery.result if isinstance(delivery.result, HttpResponse) else None
         self.audit.store({"schema": 1, "kind": "http_finished", "session": self.session.identifier,
                           "intent_id": prepared.intent_id, "request_id": run.request_id, "sequence": sequence,
@@ -338,8 +349,7 @@ class Gateway:
 
     def _dispatch_run(self, step: Step, command: AuthorizedRun, run: Run, prepared: Prepared) -> None:
         """Run one command under a durable record; its output stays in this run."""
-        if time.time() >= self.session.expires:
-            raise GatewayError("session expired before effect")
+        self._remaining(run)
         sequence = len(run.history)
         arguments = commit_run(step.action)
         record = {"schema": 1, "session": self.session.identifier, "intent_id": prepared.intent_id,
@@ -348,6 +358,11 @@ class Gateway:
         # As with a call, a crash leaves this record without a finish, and the
         # worker's durable claim prevents any repeat of the proposal.
         self.audit.store({**record, "kind": "run_started"})
+        remaining = min(run.deadline - time.monotonic(), self.session.expires - time.time())
+        if remaining < command.timeout:
+            self.audit.store({**record, "kind": "run_finished", "outcome": "unstarted", "started": False,
+                              "ambiguous": False, "output": None, "output_bytes": None})
+            raise EffectDenied("too little time is left to start this command")
         wrote = run.dispatched
         run.dispatched = run.in_flight = True
         finish = self.runner.run(command)
@@ -370,17 +385,15 @@ class Gateway:
         dispatches nothing until all of it has been evaluated and every guard
         has accepted.
         """
-        deadline = time.monotonic() + RUN_SECONDS
+        run.deadline = time.monotonic() + RUN_SECONDS
         while True:
             run.step, run.done = run.step + 1, 0
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise GatewayError("execution deadline exceeded")
+            remaining = self._remaining(run)
             result = self.admission.execute_program(prepared.program, min(STEP_SECONDS, remaining),
                                                     context=self.context, history=tuple(run.history))
             step = result if isinstance(result, Step) else None
             writes = result if step is None else step.writes
-            action = self._authorize_step(writes, step, run, deadline - time.monotonic())
+            action = self._authorize_step(writes, step, run, self._remaining(run))
             self._archive_step(writes, step, run, prepared)
             for write in writes:
                 self._replace_file(write, run)
@@ -400,12 +413,14 @@ class Gateway:
         if time.time() >= session.expires:
             raise GatewayError("session expired during checking")
         run = Run()
+        execution_finished = False
         try:
             self.audit.store({"schema": 1, "kind": "execution_started", "session": session.identifier,
                               "intent_id": intent_id, "check_id": prepared.check_id, "proposal": proposal})
             if time.time() >= session.expires:
                 raise GatewayError("session expired before application execution")
             self._execute(prepared, run)
+            execution_finished = True
             if run.in_doubt:
                 raise GatewayError("a sent call or interrupted command may have had effects")
             receipt = WriteReceipt(run.request_id, session.identifier, self.admission.contract.identity,
@@ -416,7 +431,7 @@ class Gateway:
         except (OSError, GatewayError, ValueError) as exc:
             # A failure between effects leaves every outcome known: the run
             # stopped. One while an effect was in flight leaves that one unknown.
-            stopped = run.dispatched and not run.in_doubt and not run.in_flight
+            stopped = run.dispatched and not execution_finished and not run.in_doubt and not run.in_flight
             in_doubt = (*run.in_doubt, *([run.next_effect] if run.in_flight else []))
             position = {"stopped_at": list(run.next_effect)} if stopped else {
                 "in_doubt": [list(item) for item in in_doubt]} if run.dispatched else {}

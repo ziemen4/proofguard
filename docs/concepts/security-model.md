@@ -32,15 +32,18 @@ any plugin verifier: BendTT checks the laws over its facts, not the verifier's c
 
 ## Behavior to plan for
 
-- Each file write is atomic, but a run is not. If something fails while an effect
-  is being performed, the result is `uncertain` and the owner checks the files,
-  endpoints and commands.
+- Each file write is atomic, but a run is not. Known effects stand if a run
+  stops early. An ambiguous effect or an incomplete audit can require owner
+  reconciliation.
 - A sent call cannot be undone, and a timeout after sending is `uncertain`: the
   server may have acted on it.
 - A command runs with the worker's user and access. Enrollment refuses some
   templates that plainly hand the agent arbitrary code, but it cannot know every
   program; a template is as safe as the program and arguments it fixes. A command
-  that times out or leaves a process running is `uncertain`.
+  that times out or is seen leaving a process in its group is `uncertain`. The
+  worker supervises that group. If the worker is killed without running cleanup,
+  the owner must check for commands still running. Enroll tools that do not
+  detach or daemonize.
 - Labels and laws can keep data from reaching an endpoint, but a response is still
   data from that server. A public response from an untrusted server can steer what
   the program does within the laws.

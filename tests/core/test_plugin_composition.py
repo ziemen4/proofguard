@@ -17,6 +17,7 @@ from proofguard.gateway import ExecutionRefused, Gateway, GatewayError
 from proofguard.packages import Enrollment
 from proofguard.packages import runtime_package
 from proofguard.plugin import Plugin
+from tests.loopback import LoopbackServer
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = 'def main(inputs):\n  pg_write(PGZero{}, pg_input(PGZero{}, inputs))\n'
@@ -102,6 +103,22 @@ class PluginCompositionTests(unittest.TestCase):
         with self.assertRaises(ExecutionRefused):
             gateway.submit(SOURCE)
         self.assertFalse(self.target.exists())
+
+    def test_plugin_guard_vetoes_an_http_step_before_dispatch(self):
+        with LoopbackServer() as server:
+            self.session["endpoints"] = [server.endpoint()]
+            guard = self.package("http-guard", "{private_flag() == Allowed{} : Flag}", runner="PGDone{}")
+            gateway = self.enroll(guard).build_gateway(self.owner)
+            source = f'''def after(response: PGResponse) -> PGIO:
+  PGDone{{}}
+
+def main(inputs):
+  PGHttp{{pg_get(PGZero{{}}, pg_text("{server.origin}/report")), after}}
+'''
+            with self.assertRaises(ExecutionRefused) as refused:
+                gateway.submit(source)
+            self.assertIn("plugin guard changed", str(refused.exception.__cause__))
+            self.assertEqual(server.requests, [])
 
     def test_empty_or_duplicate_plugin_selection_rejects(self):
         for plugins in ((), (self.report, self.report)):

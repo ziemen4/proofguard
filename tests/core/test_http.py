@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bendspec.model import ContractError
 from proofguard.effects import (EffectDenied, HttpFailure, HttpMethod, HttpRequest, HttpResponse, ProgramAborted,
@@ -22,6 +22,7 @@ from proofguard.gateway import EffectUncertain, ExecutionRefused, ExecutionStopp
 from proofguard.http import (MAX_BODY_BYTES, AuthorizedCall, Endpoint, HttpTransport, is_permitted_address,
                              parse_endpoints)
 from proofguard.plugin import Plugin
+from proofguard.packages import parse_session
 from proofguard.worker import OutboxWorker, Status, write_proposal
 from tests.loopback import LoopbackServer
 
@@ -103,11 +104,27 @@ class EndpointTests(unittest.TestCase):
                        {"path_prefix": "v1/"}, {"path_prefix": "/v1/../"}, {"methods": []}, {"methods": ["TRACE"]},
                        {"private_network": 1}, {"unknown": True},
                        {"credential": {"header": "Accept", "file": "/owner/token"}},
+                       {"credential": {"header": "Host", "file": "/owner/token"}},
+                       {"credential": {"header": "content-length", "file": "/owner/token"}},
                        {"credential": {"header": "Authorization", "file": "relative"}}):
             with self.subTest(change=change), self.assertRaises(ContractError):
                 get_endpoint(**change)
         with self.assertRaises(ContractError):
             parse_endpoints([endpoint.data(), endpoint.data()])
+
+    def test_credential_is_bound_to_a_canonical_owner_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owner = root / "owner"
+            owner.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(owner, target_is_directory=True)
+            credential = owner / "token"
+            endpoint = get_endpoint(credential={"header": "Authorization", "file": str(alias / "token")})
+            self.assertEqual(endpoint.credential.file, credential)
+            with self.assertRaisesRegex(ContractError, "overlap HTTP credentials"):
+                parse_session({"identifier": "test", "expires": 1, "destinations": [str(credential)],
+                               "endpoints": [endpoint.data()]})
 
     def test_private_addresses_need_a_grant_and_metadata_never_passes(self):
         for address in ("127.0.0.1", "10.0.0.8", "192.168.1.1", "::1", "::ffff:127.0.0.1", "fd00::1",
@@ -137,6 +154,26 @@ class EndpointTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_expiry_during_connection_never_sends_the_request(self):
+        transport = HttpTransport()
+        expires = int(time.time()) + 60
+        with patch.object(transport, "_connect", return_value=Mock()), \
+                patch("proofguard.http.time.time", side_effect=[expires - 30, expires]), \
+                patch("http.client.HTTPConnection.request") as send:
+            call = AuthorizedCall("localhost", 80, False, True, HttpMethod.GET, "/", (), b"")
+            delivery = transport.send(call, expires=expires)
+        send.assert_not_called()
+        self.assertEqual((delivery.result, delivery.sent), (HttpFailure.TIMEOUT, False))
+
+    def test_informational_status_is_not_a_final_result(self):
+        transport = HttpTransport()
+        with patch.object(transport, "_connect", return_value=Mock()), \
+                patch("http.client.HTTPConnection.request"), \
+                patch("http.client.HTTPConnection.getresponse", return_value=Mock(status=103)):
+            call = AuthorizedCall("localhost", 80, False, True, HttpMethod.GET, "/", (), b"")
+            delivery = transport.send(call)
+        self.assertEqual((delivery.result, delivery.sent, delivery.ambiguous), (HttpFailure.BROKEN, True, True))
+
     def send(self, server, path, *, timeout=2.0, port=None, private_network=True, host="127.0.0.1"):
         call = AuthorizedCall(host, port or server.server.server_port, False, private_network, HttpMethod.GET, path,
                               (), b"")
@@ -505,6 +542,25 @@ def check(response: PGResponse) -> PGIO:
                 with self.assertRaises(ExecutionRefused):
                     gateway.submit(REPORT + f'def main(inputs):\n  {get(server.origin + "/x")}\n')
             self.assertEqual(server.requests, [])
+
+    def test_completed_archive_failure_has_no_stop_position(self):
+        gateway = self.enroll([])
+        store = gateway.audit.store
+
+        def fail_completed(record):
+            if record.get("kind") == "completed":
+                raise OSError("injected archive failure")
+            return store(record)
+
+        with patch.object(gateway.audit, "store", side_effect=fail_completed):
+            with self.assertRaises(EffectUncertain) as uncertain:
+                gateway.submit('def main(inputs):\n  pg_write(PGZero{}, pg_text("done"))\n')
+        self.assertEqual(self.first.read_bytes(), b"done")
+        self.assertEqual(uncertain.exception.in_doubt, ())
+        self.assertEqual(self.records(gateway, "stopped"), [])
+        record, = self.records(gateway, "uncertain")
+        self.assertEqual(record["in_doubt"], [])
+        self.assertNotIn("stopped_at", record)
 
 
 class WorkerTests(unittest.TestCase):
