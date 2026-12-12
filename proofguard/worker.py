@@ -14,9 +14,10 @@ import stat
 import time
 import uuid
 
-from bendspec.model import ContractError, canonical, text
+from bendspec.model import ContractError, canonical, decode, fields, text
+from bendspec.workspace import read_regular
 from .admission import AdmissionRejected
-from .audit import durable_directory, overlaps, publish, sync_directory
+from .audit import durable_directory, overlaps, publish, publish_once, sync_directory
 from .encoding import commitment
 from .gateway import EffectUncertain, ExecutionRefused, ExecutionStopped, Gateway, GatewayError
 
@@ -34,6 +35,27 @@ class Status(str, Enum):
 
 class OutboxCapacityError(ContractError):
     """Owner must clean or rotate an overfull outbox before restarting."""
+
+
+@dataclass(frozen=True)
+class Claim:
+    """Outboxes sharing an enrollment use a single namespace of proposal IDs."""
+    proposal: str
+    outbox: Path
+
+    def encode(self) -> bytes:
+        return canonical({"schema": 1, "proposal": self.proposal, "outbox": str(self.outbox)})
+
+    @classmethod
+    def read(cls, path: Path) -> "Claim":
+        record = fields(decode(read_regular(path.parent, path.name, 65536)),
+                        {"schema", "proposal", "outbox"}, "proposal claim")
+        outbox = Path(text(record["outbox"], "claim outbox"))
+        if (type(record["schema"]) is not int or record["schema"] != 1
+                or not PROPOSAL_ID.fullmatch(path.stem) or path.stem != record["proposal"]
+                or not outbox.is_absolute()):
+            raise ContractError("invalid proposal claim")
+        return cls(path.stem, outbox)
 
 
 @dataclass(frozen=True)
@@ -116,18 +138,26 @@ class OutboxWorker:
 
     def _claim(self, proposal: str) -> bool:
         """Reserve one request durably; an existing claim is never re-executed."""
-        try:
-            fd = os.open(self.claims / (proposal + ".claim"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
+        path = self.claims / (proposal + ".claim")
+        # Avoid rewriting every old entry at each poll. Only the atomic link
+        # below decides the race when two workers see a fresh proposal.
+        if path.exists():
             return False
-        with os.fdopen(fd, "wb") as record:
-            # The outbox ties the claim to one authoring session, since sessions
-            # that share an enrollment identifier share this claims directory.
-            record.write(canonical({"schema": 1, "proposal": proposal, "outbox": str(self.outbox)}))
-            record.flush()
-            os.fsync(record.fileno())
-        sync_directory(self.claims)
-        return True
+        return publish_once(path, Claim(proposal, self.outbox).encode())
+
+    def has_unreported_claim(self, reported: set[str]) -> bool:
+        """Match claims to the same outcome snapshot the harness will publish."""
+        try:
+            for path in self.claims.iterdir():
+                if path.suffix == ".claim":
+                    claim = Claim.read(path)
+                    if claim.outbox == self.outbox and claim.proposal not in reported:
+                        return True
+        except (ContractError, OSError):
+            # Older workers could die with a partial record. We cannot safely
+            # attribute it to one outbox. Preserve the ID and ask the owner.
+            return True
+        return False
 
     def process(self, proposal: str) -> ProposalResult | None:
         """Capture and execute one fresh proposal through the mandatory gate."""

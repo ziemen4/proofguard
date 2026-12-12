@@ -126,7 +126,11 @@ filesystem with a quota if the agent should not be able to fill the disk.
 1. **Receive.** The worker takes a new proposal from the outbox, marks its ID as
    claimed and reads the file once. It must be a regular UTF-8 file; links, FIFOs
    and files that change while being read are rejected. Everything after this uses
-   the text read here.
+   the text read here. A worker flushes the complete claim before making it
+   visible. Only one worker can publish that ID. A claim missing from the
+   final outcome snapshot requires owner review. An unreadable older claim
+   requires review across the enrollment because it may belong to any
+   session. Preserve its ID and check the audit before taking any action.
 2. **Verify.** Each plugin checks the source in its own context: its verifier runs
    first if it has one, then Bend and BendTT check its laws. The source is also
    checked against the foundation interface alone. All must accept.

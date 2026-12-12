@@ -80,21 +80,7 @@ class AuthoringSession:
     def needs_reconciliation(self, outcomes: list[dict]) -> bool:
         """Report an uncertain outcome, or a claimed proposal that never got a result."""
         return (any(row["status"] == "uncertain" for row in outcomes)
-                or any(not (self.worker.results / (proposal + ".json")).exists()
-                       for proposal in self._claimed()))
-
-    def _claimed(self) -> list[str]:
-        """Proposal IDs the worker claimed from this session's outbox.
-
-        Claims live with the enrollment's session state, which other authoring
-        sessions on the same enrollment share; each claim records its outbox.
-        """
-        claimed = []
-        for path in self.worker.claims.glob("*.claim"):
-            record = json.loads(path.read_bytes())
-            if record.get("outbox") == str(self.worker.outbox):
-                claimed.append(record["proposal"])
-        return claimed
+                or self.worker.has_unreported_claim({row["proposal"] for row in outcomes if "proposal" in row}))
 
     def publish_report(self, report: dict) -> None:
         """Record the session's final report atomically in its root."""

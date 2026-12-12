@@ -94,6 +94,30 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(second.worker.claims, first.worker.claims)
         self.assertFalse(second.needs_reconciliation([]))
 
+    def test_damaged_old_claim_requires_review_and_still_prevents_retry(self):
+        first, second = self.open(name="first"), self.open(name="second")
+        proposal = "b" * 32
+        path = first.worker.claims / (proposal + ".claim")
+        for broken in (b"", b'{"outbox":', b'{}', b'[]', b'x' * 65537,
+                       json.dumps({"proposal": "c" * 32, "outbox": str(first.worker.outbox),
+                                   "schema": 1}).encode()):
+            with self.subTest(size=len(broken)):
+                path.write_bytes(broken)
+                for session in first, second:
+                    self.assertTrue(session.needs_reconciliation([]))
+                    self.assertIsNone(session.worker.process(proposal))
+                self.assertEqual(path.read_bytes(), broken)
+
+    def test_late_result_does_not_clear_an_earlier_report(self):
+        session = self.open()
+        proposal = "d" * 32
+        self.assertTrue(session.worker._claim(proposal))
+        before = session.outcomes()
+        (session.worker.results / (proposal + ".json")).write_text(
+            json.dumps({"proposal": proposal, "status": "completed"}))
+        self.assertTrue(session.needs_reconciliation(before))
+        self.assertFalse(session.needs_reconciliation(session.outcomes()))
+
     def test_uncertain_outcome_requires_reconciliation(self):
         session = self.open()
         self.assertTrue(session.needs_reconciliation([{"status": "uncertain"}]))
