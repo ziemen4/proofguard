@@ -162,6 +162,25 @@ class OutboxTests(unittest.TestCase):
         self.assertIsNone(restored.process(proposal))
         self.assertEqual(restored.process(write_proposal(self.outbox, GOOD)).status, Status.COMPLETED)
 
+    def test_claim_appears_only_after_flushing_complete_bytes(self):
+        proposal = write_proposal(self.outbox, GOOD)
+        path = self.worker.claims / (proposal + ".claim")
+        with patch("proofguard.audit.os.fsync", side_effect=OSError("record flush failed")):
+            with self.assertRaisesRegex(OSError, "record flush"):
+                self.worker.process(proposal)
+        self.assertFalse(path.exists())
+        self.assertEqual(list(self.worker.claims.iterdir()), [])
+        # A directory failure is after the link. Nothing has executed, yet
+        # the existing claim is final even when its durability is uncertain.
+        with patch("proofguard.audit.sync_directory", side_effect=OSError("directory flush failed")):
+            with self.assertRaisesRegex(OSError, "directory flush"):
+                self.worker.process(proposal)
+        self.assertEqual(json.loads(path.read_bytes()),
+                         {"schema": 1, "proposal": proposal, "outbox": str(self.outbox)})
+        self.assertIsNone(self.worker.process(proposal))
+        self.assertFalse((self.results / (proposal + ".json")).exists())
+        self.assertFalse(self.target.exists())
+
     def test_unfinished_durable_claim_is_not_retried_on_restart(self):
         proposal = write_proposal(self.outbox, GOOD)
         self.assertTrue(self.worker._claim(proposal))
