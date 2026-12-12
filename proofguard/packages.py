@@ -18,6 +18,7 @@ from .audit import Audit, durable_directory, overlaps, publish
 from .context import ExecutionContext, decode_owner_data, decode_snapshot
 from .encoding import commitment, encode
 from .gateway import Gateway, Session
+from .commands import parse_commands
 from .http import parse_endpoints
 
 LIBRARY = Path(__file__).parent / "stdlib"
@@ -52,7 +53,7 @@ def decode_inputs(value: object) -> tuple[bytes, ...]:
 
 def parse_session(value: object) -> Session:
     """Resolve the owner's fixed destination table and session deadline."""
-    optional = {"endpoints"} & set(value) if type(value) is dict else set()
+    optional = {"endpoints", "commands"} & set(value) if type(value) is dict else set()
     row = fields(value, {"identifier", "expires", "destinations"} | optional, "owner session")
     identifier = text(row["identifier"], "session identifier")
     if type(row["expires"]) is not int or not 0 <= row["expires"] < 2**63:
@@ -67,11 +68,13 @@ def parse_session(value: object) -> Session:
         destinations.append(path.parent.resolve(strict=True) / path.name)
     if len(set(destinations)) != len(destinations):
         raise ContractError("write destinations must identify distinct resources")
+    destinations = tuple(destinations)
     endpoints = parse_endpoints(row.get("endpoints", []))
     if any(overlaps(path, endpoint.credential.file) for path in destinations
            for endpoint in endpoints if endpoint.credential is not None):
         raise ContractError("write destinations cannot overlap HTTP credentials")
-    return Session(identifier, row["expires"], "", tuple(destinations), endpoints)
+    return Session(identifier, row["expires"], "", destinations, endpoints,
+                   parse_commands(row.get("commands", []), destinations))
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,9 @@ class Enrollment:
         }
         if session.endpoints:
             record["session"]["endpoints"] = [endpoint.data() for endpoint in session.endpoints]
+        if session.commands:
+            record["session"]["commands"] = [command.data() for command in session.commands]
+            record["command_executables"] = [str(command.executable) for command in session.commands]
         record["plugins"] = [{"contract_id": package.identity, "entrypoint": selected["entrypoint"],
                               **{key: selected[key] for key in ("checker", "owner_data") if key in selected}}
                              for package, selected in captured]
@@ -155,8 +161,9 @@ class Enrollment:
         if hashlib.sha256(raw).hexdigest() != record_id:
             raise ContractError("enrollment archive digest mismatch")
         decoded = decode(raw)
+        optional = {"command_executables"} & set(decoded) if type(decoded) is dict else set()
         row = fields(decoded, {"schema", "commitment_nonce", "contract_id", "plugins",
-                                  "inputs_base64", "context_id", "core_id", "toolchain", "session"},
+                                  "inputs_base64", "context_id", "core_id", "toolchain", "session"} | optional,
                      "approved enrollment")
         if type(row["schema"]) is not int or row["schema"] != 1:
             raise ContractError("invalid enrollment schema")
@@ -182,11 +189,14 @@ class Enrollment:
             raise ContractError("destination parents changed since owner enrollment")
         if [endpoint.data() for endpoint in parsed.endpoints] != row["session"].get("endpoints", []):
             raise ContractError("HTTP endpoint paths changed since owner enrollment")
+        if [str(command.executable) for command in parsed.commands] != row.get("command_executables", []):
+            raise ContractError("command executable paths changed since owner enrollment")
         inputs = decode_inputs(row["inputs_base64"])
         owners = [decode_owner_data(plugin["owner_data"]) if "owner_data" in plugin else None for plugin in row["plugins"]]
         context = ExecutionContext(inputs, tuple(owner for owner, plugin in zip(owners, row["plugins"])
                                                  if "owner_data" in plugin))
-        session = Session(parsed.identifier, parsed.expires, row["context_id"], parsed.destinations, parsed.endpoints)
+        session = Session(parsed.identifier, parsed.expires, row["context_id"], parsed.destinations, parsed.endpoints,
+                          parsed.commands)
         task_root = authority / "sessions" / commitment("session", session.identifier.encode())
         state, audit = task_root / "state", task_root / "audit"
         durable_directory(state)
@@ -214,6 +224,9 @@ class Enrollment:
                                 "The program computes application behavior; the owner dispatches only fixed primitive IO. "
                                 "The gateway checks the program before executing its controlled IO. "
                                 "PGHttp{request, response => ...} calls an owner-enrolled endpoint while the program "
-                                "runs and gives the response to the program. You read only your submission's status, "
-                                "never a response. Effects run in program order and a sent call cannot be undone: "
-                                "PGAbort cancels only the writes since the last call."}
+                                "runs and gives the response to the program. "
+                                "PGRun{command, args, result => ...} runs an owner-enrolled command template with one "
+                                "argument per slot and gives its exit status and output to the program. "
+                                "You read only your submission's status, never a response or output. Effects run in "
+                                "program order and a call or command that happened cannot be undone: PGAbort cancels "
+                                "only the writes since the last call or command."}
