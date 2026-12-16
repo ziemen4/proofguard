@@ -132,6 +132,8 @@ within the enrollment.
 
 ## Limits
 
+This analyzer handles file writes. It rejects HTTP effects using `PGHttp`.
+
 Analysis allows 12,000 steps, depth 512 and 128 abstract choices; past that, or on
 an unsupported construct or unknown destination, it rejects. Recursive helpers
 over input bytes are accepted when they can be summarized; recursion that returns

@@ -171,7 +171,7 @@ test('immutable result capture tolerates the owner publication hardlink window',
   client.close();
 });
 
-test('completed and rejected results permit fresh explicit submissions and bound result reads', async t => {
+test('completed, rejected and stopped results permit fresh explicit submissions and bound result reads', async t => {
   const f = await fixture(t);
   const events = [];
   let notify;
@@ -182,8 +182,8 @@ test('completed and rejected results permit fresh explicit submissions and bound
   t.after(() => client.close());
   let deactivated = 0;
   const tools = foundationTools(await workspaceReadTool(f.task, [f.results]), client, () => { deactivated++; });
-  const sources = [SOURCE, SOURCE + '\n', SOURCE];
-  const statuses = ['completed', 'rejected', 'completed'];
+  const sources = [SOURCE, SOURCE + '\n', SOURCE, SOURCE + '\n'];
+  const statuses = ['completed', 'rejected', 'stopped', 'completed'];
   const proposals = [];
   for (let index = 0; index < sources.length; index++) {
     const published = new Promise(resolve => { notify = resolve; });
@@ -277,7 +277,7 @@ test('actual SDK exposes exactly read/write_program and emits complete offline m
   assert.deepEqual(session.getActiveToolNames(), []);
 });
 
-test('actual SDK queues two completed requests and result reads before its final answer', async t => {
+test('actual SDK permits a fresh request and result read after a stopped request', async t => {
   const f = await fixture(t);
   const proposals = [];
   const signals = [];
@@ -302,9 +302,9 @@ test('actual SDK queues two completed requests and result reads before its final
       { name: 'write_program', arguments: { program: sources[1] } },
       { name: 'read', arguments: { path: copies[1] } },
     ] },
-    { text: 'Two explicit requests completed; offline conversation finished.' },
+    { text: 'The first request stopped and the second completed.' },
   ], client);
-  assert.match(session.systemPrompt, /After completed or rejected/);
+  assert.match(session.systemPrompt, /After completed, rejected or stopped/);
   assert.doesNotMatch(session.systemPrompt, /task_consumed/);
   const running = runSession(session, 'Exercise repeated explicit requests and read their receipts.', {
     client, onEvent: event => events.push(event),
@@ -313,7 +313,7 @@ test('actual SDK queues two completed requests and result reads before its final
   for (let index = 0; index < published.length; index++) {
     const { proposal, source_id } = await published[index];
     assert.equal(source_id, sourceCommitment(sources[index]));
-    const receipt = { schema: 1, proposal, source_id, status: 'completed', reason: 'unit_protocol_fixture',
+    const receipt = { schema: 1, proposal, source_id, status: ['stopped', 'completed'][index], reason: 'unit_protocol_fixture',
       check_id: 'd'.repeat(64), diagnostics: null, archive_durable: true };
     receipts.push(receipt);
     // Read-only copies give the fixed scripted provider known paths. These are
@@ -321,7 +321,7 @@ test('actual SDK queues two completed requests and result reads before its final
     await publishProtocolFixture(copies[index], receipt);
     await publishProtocolFixture(path.join(f.results, `${proposal}.json`), receipt);
   }
-  assert.equal(await running, 'Two explicit requests completed; offline conversation finished.');
+  assert.equal(await running, 'The first request stopped and the second completed.');
   assert.equal(proposals.length, 2);
   assert.notEqual(proposals[0].proposal, proposals[1].proposal);
   assert.equal((await readdir(f.outbox)).length, 2);

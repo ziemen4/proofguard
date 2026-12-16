@@ -10,8 +10,8 @@ agent SDK (0.85.1) inside the foundation's sandbox. The model gets two tools:
 
 `write_program` writes the source to a hidden file, renames it to a random
 `.bend` ID, waits for the matching result and checks that it belongs to that
-proposal and source. After a completed or rejected result the model can submit
-again. An uncertain or missing result, or a cancellation, ends the conversation
+proposal and source. After a completed, rejected or stopped result the model can submit
+again. A stopped result means any earlier effects still stand. An uncertain or missing result, or a cancellation, ends the conversation
 so the owner can check the files.
 
 ## Running a session
@@ -83,10 +83,10 @@ on stdin, one request at a time, with frames up to 8 MiB.
 
 | Item | Limit |
 | --- | --- |
-| Session deadline | `--deadline`, 300 seconds by default, at most 600 |
+| Session deadline | `--deadline`, 600 seconds by default (the maximum) |
 | Model turns | 12 |
 | Proposals per session | 24 |
-| Wait for one result | 180 seconds |
+| Wait for one result | 370 seconds, within the session deadline |
 | One inference request | 280 seconds |
 | Scenario file | 256 KiB, 12 turns, 8 tool calls per turn |
 | Result file read by `write_program` | 128 KiB; diagnostics up to 12,000 characters |

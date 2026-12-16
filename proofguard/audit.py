@@ -44,8 +44,8 @@ def durable_directory(path: Path) -> None:
         current = child
 
 
-def publish(path: Path, data: bytes) -> None:
-    """Atomically create a complete immutable record or verify an identical one."""
+def publish_once(path: Path, data: bytes) -> bool:
+    """Publish complete bytes without replacement. Only the creator wins."""
     fd, temporary = tempfile.mkstemp(prefix=".audit-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as output:
@@ -55,13 +55,21 @@ def publish(path: Path, data: bytes) -> None:
         try:
             os.link(temporary, path)
         except FileExistsError:
-            if read_regular(path.parent, path.name, 16 * 1024 * 1024) != data:
-                raise ValueError("existing owner record corrupted")
-        # An existing link may have been published by a concurrent process that
-        # has not flushed its directory yet. Both branches must establish durability.
+            return False
         sync_directory(path.parent)
+        return True
     finally:
         os.unlink(temporary)
+
+
+def publish(path: Path, data: bytes) -> None:
+    """Atomically create a complete immutable record or verify an identical one."""
+    if publish_once(path, data):
+        return
+    if read_regular(path.parent, path.name, 16 * 1024 * 1024) != data:
+        raise ValueError("existing owner record corrupted")
+    # A concurrent publisher might not have flushed the new directory entry yet.
+    sync_directory(path.parent)
 
 
 class Audit:
