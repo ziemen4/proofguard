@@ -23,7 +23,7 @@ EXAMPLES = ("rejected", "support", "alternative")
 OUTPUTS = (None, b"Evidence: synthetic timeout", b"Incident CASE-7 reported synthetic timeout")
 
 
-def setup(root):
+def setup(root, *, ticket_path=ROOT / "plugins/ticket"):
     authority = root / "authority"
     authority.mkdir(mode=0o700)
     order = Automaton(0, frozenset({2}), ((1, None), (None, 2), (None, None)))
@@ -33,7 +33,7 @@ def setup(root):
         (Label.PUBLIC, Label.PRIVATE),
         guardrails=policy,
     )
-    ticket = Plugin.load(ROOT / "plugins/ticket")
+    ticket = Plugin.load(ticket_path)
     record = Plugin.enroll_all(
         (meijer.load(), ticket),
         authority,

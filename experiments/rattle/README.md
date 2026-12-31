@@ -78,6 +78,16 @@ Both demos use temporary directories. The direct demo checks exact bytes and ref
 
 Use [the owner CLI](proofguard/cli.py) with `enroll`, `task`, `preview` and `watch`. [The CLI test](tests/test_cli.py) is a minimal enrollment. The [continuation tests](tests/test_continuations.py) exercise both HTTP success and failure.
 
+## Compare with Bend2
+
+After [setting up Bend2](../../docs/quickstart.md#install-the-toolchain) and Rattle, run the [four-case comparison](tests/compare_bend.py) from this directory.
+
+```sh
+python3 -B tests/compare_bend.py
+```
+
+The test starts each backend in its own Python process. Both use the same synthetic inputs, destinations, write order and Meijer settings. The test checks the [Bend2 programs and ticket laws](tests/bend) and their Rattle counterparts against the expected result for each row above. For a rejection, the same rule must fail at the same step and neither file may exist. For a success, each file must contain the expected bytes. The test sets each file aside before the next submission.
+
 ## Shared code
 
 The [parity test](tests/test_parity.py) compares nine modules with the Bend2 tree, including dispatch, HTTP, commands, owner configuration and the pi owner. It permits import changes for the local backend and ignores documentation and formatting. Run the tests from this checkout so the comparison has both trees. The test can catch drift in shared code. It cannot establish equivalence between the two language backends.

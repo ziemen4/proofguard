@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "incident-records",
+  "intent": "Publish the ticket ID unchanged first. Require both records and completion.",
+  "sources": ["checks.bend"],
+  "bindings": [],
+  "laws": ["ticket_id", "both_records", "finish"],
+  "entrypoint": "main"
+}
