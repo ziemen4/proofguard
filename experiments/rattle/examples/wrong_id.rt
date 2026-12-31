@@ -1,0 +1,4 @@
+fn main(inputs: PGInputs) -> PGIO {
+    let note = pg_input(1, &inputs);
+    pg_write_before(0, pg_text("Filed"), pg_write(1, note))
+}

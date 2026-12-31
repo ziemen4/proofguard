@@ -10,14 +10,14 @@ import signal
 import ctypes
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT)]
+sys.path[:0] = [str(ROOT)]  # The standalone owner process starts with isolated Python.
 
 from proofguard.model import ContractError
 from proofguard.admission import AdmissionRejected
 from proofguard.files import read_regular
 from proofguard.packages import Enrollment
-from proofguard.packages import enroll_configuration
-from proofguard.worker import OutboxCapacityError, OutboxWorker
+from proofguard.plugin import enroll_configuration
+from proofguard.worker import MAX_PROGRAM, OutboxCapacityError, OutboxWorker
 
 
 def stop_worker(signum, _frame):
@@ -53,9 +53,7 @@ def watch_proposals(selected: Enrollment, args):
             raise OSError("parent-death supervision unavailable")
         if os.getppid() != args.parent:
             stop_worker(signal.SIGTERM, None)
-    worker = OutboxWorker(
-        selected.build_gateway(args.authority), args.outbox, args.results
-    )
+    worker = OutboxWorker(selected.build_gateway(args.authority), args.outbox, args.results)
     for result in worker.poll() if args.once else worker.watch():
         print(json.dumps(result.data()), flush=True)
 
@@ -95,7 +93,7 @@ def main():
             selected = load_selected_enrollment(args, parser)
             if args.source is None:
                 parser.error("preview requires --source")
-            program = read_regular(args.source.parent, args.source.name, 4096).decode()
+            program = read_regular(args.source.parent, args.source.name, MAX_PROGRAM).decode()
             try:
                 result = selected.build_gateway(args.authority).check(program)
             except AdmissionRejected:
@@ -120,7 +118,5 @@ if __name__ == "__main__":
         sys.exit(1)
     except (ContractError, ValueError, OSError, ImportError, AttributeError):
         # Owner config can contain private data. Do not echo native exceptions.
-        print(
-            "ProofGuard owner command failed; no success is recorded.", file=sys.stderr
-        )
+        print("ProofGuard owner command failed; no success is recorded.", file=sys.stderr)
         sys.exit(1)

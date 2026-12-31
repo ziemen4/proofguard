@@ -1,49 +1,30 @@
-from tempfile import TemporaryDirectory
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
-from integrations.pi.owner import PiSession
-from .test_gateway import configuration, program, SUPPORT, Enrollment
+from demo import exercise, outcomes_in_source_order, commitment
 
 
 class OfflineSession(TestCase):
-    def test_repair(self):
+    def test_receipts_in_reverse_order(self):
+        rejected = dict(status="rejected", source_id=commitment("source", b"x"))
+        completed = dict(status="completed", source_id=commitment("source", b"y"))
+        self.assertEqual(
+            outcomes_in_source_order(["x", "y"], [completed, rejected]), ["rejected", "completed"]
+        )
+        for outcomes in [[completed], [completed, completed], [completed, completed, rejected]]:
+            with self.assertRaises(RuntimeError):
+                outcomes_in_source_order(["x", "y"], outcomes)
+
+    def test_repair_and_private_inputs_outside_author_view(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            owner = root / "private-state"
-            owner.mkdir(mode=0o700)
-            enrolled = Enrollment.create(configuration(root), owner)
-            turns = [
-                dict(toolCalls=[dict(name="write_program", arguments={"program": x})])
-                for x in (program("3"), SUPPORT)
-            ]
-            runner = PiSession(
-                owner,
-                enrolled.identity,
-                root / "agent",
-                "Use the support workflow.",
-                scenario=dict(schema=1, turns=turns + [dict(text="Done")]),
-                deadline=120,
-            )
-            report = runner.run()
-            self.assertTrue(
-                report["sdk_completed"], (report["error"], report["guest_exit_code"])
-            )
-            self.assertFalse(
-                report["remote_inference"] or report["reconciliation_required"]
-            )
-            self.assertCountEqual(
-                [o["status"] for o in report["gateway_outcomes"]],
-                ["rejected", "completed"],
-            )
-            self.assertEqual((root / "public").read_bytes(), b"CASE-7")
-            for view in [
-                root / "agent" / "trace.jsonl",
-                root / "agent" / "task" / "task.json",
-            ]:
-                for value in [
-                    b"private-only",
+            self.assertEqual(exercise(root, pi=True), ["rejected", "completed", "completed"])
+            for view in (root / "agent/trace.jsonl", root / "agent/task/task.json"):
+                for value in (
+                    b"synthetic timeout",
                     b"CASE-7",
-                    b"untrusted-text",
-                    b"policy0start",
-                ]:
+                    b"data_safe",
+                    b"ticket_id",
+                    b"owner/policy",
+                ):
                     self.assertNotIn(value, view.read_bytes())

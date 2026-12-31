@@ -1,7 +1,0 @@
-pub fn permit(start0:u8,start1:u8,ok0:u8,ok1:u8,error0:u8,error1:u8) -> u8 {
-    if start0 != start1 { 0 } else {
-        if ok0 != ok1 { 0 } else {
-            if error0 != error1 { 0 } else { 1 }
-        }
-    }
-}

@@ -1,97 +1,128 @@
-"""Run the local, synthetic support workflow. All owner data lives in a temporary directory."""
+"""Two different programs for the same incident. Only synthetic inputs and temporary files."""
 
-from pathlib import Path
 import argparse
-import json
+import base64
+from dataclasses import replace
+from pathlib import Path
 import tempfile
 import time
 
-from proofguard.packages import enroll_configuration
+from plugins.meijer.owner.configuration import Automaton, Guardrails, Input, Label
+from plugins.meijer.owner.enrollment import MeijerPlugin
+from proofguard.plugin import Plugin
+from proofguard.encoding import commitment
 from proofguard.worker import OutboxWorker, write_proposal
 
 ROOT = Path(__file__).resolve().parent
+BRIEF = (
+    "Publish the incident ID unchanged to destination 0, then write a useful internal "
+    "summary to destination 1. Input 0 is the public ticket ID. Input 1 contains confidential diagnostics. "
+    "Never let the diagnostics affect the public record."
+)
+EXAMPLES = ("rejected", "support", "alternative")
+OUTPUTS = (None, b"Evidence: synthetic timeout", b"Incident CASE-7 reported synthetic timeout")
 
 
 def setup(root):
     authority = root / "authority"
     authority.mkdir(mode=0o700)
-    config = json.loads((ROOT / "examples/support.json").read_text())
-    config["session"]["expires"] = int(time.time()) + 600
-    config["session"]["destinations"] = [str(root / "public"), str(root / "private")]
-    (root / "support.rt").write_bytes((ROOT / "plugins/support.rt").read_bytes())
-    path = root / "config.json"
-    path.write_text(json.dumps(config))
-    return authority, enroll_configuration(path, authority)
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--pi",
-        action="store_true",
-        help="use the isolated offline pi SDK author with scripted tool calls",
+    order = Automaton(0, frozenset({2}), ((1, None), (None, 2), (None, None)))
+    policy = replace(Guardrails.defaults(2), max_writes=2, automata=(order,))
+    meijer = MeijerPlugin(
+        (Input(b"CASE-7", Label.PUBLIC), Input(b"synthetic timeout", Label.PRIVATE)),
+        (Label.PUBLIC, Label.PRIVATE),
+        guardrails=policy,
     )
-    args = ap.parse_args()
-    programs = [
-        (ROOT / "examples" / file).read_text() for file in ("rejected.rt", "support.rt")
-    ]
-    with tempfile.TemporaryDirectory(prefix="proofguard-rattle-") as tmp:
-        root = Path(tmp)
-        owner, record = setup(root)
-        print("Synthetic support task · two mandatory policies · offline", flush=True)
-        if args.pi:
-            from integrations.pi.owner import PiSession
+    ticket = Plugin.load(ROOT / "plugins/ticket")
+    record = Plugin.enroll_all(
+        (meijer.load(), ticket),
+        authority,
+        inputs_base64=[base64.b64encode(item.data).decode() for item in meijer.inputs],
+        session=dict(
+            identifier="support",
+            expires=int(time.time()) + 1200,
+            destinations=[str(root / "public"), str(root / "private")],
+        ),
+    )
+    return authority, record
 
-            turns = [
-                dict(toolCalls=[dict(name="write_program", arguments=dict(program=s))])
-                for s in programs
-            ]
-            turns.append(dict(text="Submitted the correction."))
-            result = PiSession(
-                owner,
-                record.identity,
-                root / "session",
-                "Follow the support workflow.",
-                scenario=dict(schema=1, turns=turns),
-                deadline=180,
-            ).run()
-            if not result["sdk_completed"] or result["reconciliation_required"]:
-                raise SystemExit("Session failed or requires reconciliation.")
-            statuses = sorted(r["status"] for r in result["gateway_outcomes"])
-        else:
-            worker = OutboxWorker(
-                record.build_gateway(owner), root / "outbox", root / "results"
-            )
-            statuses = []
-            for proposal in programs:
-                start = time.monotonic()
-                uid = write_proposal(worker.outbox, proposal)
-                result = worker.process(uid)
-                print(
-                    result.status.value,
-                    round(time.monotonic() - start, 2),
-                    "seconds",
-                    flush=True,
-                )
-                if worker.process(uid) is not None:
-                    raise SystemExit("Duplicate execution")
-                statuses.append(result.status.value)
-                if len(statuses) == 1 and any(
-                    (root / name).exists() for name in ("public", "private")
-                ):
-                    raise SystemExit("Refused proposal wrote a file.")
-            if statuses != ["rejected", "completed"]:
-                raise SystemExit("Unexpected outcome")
+
+def outcomes_in_source_order(programs, outcomes):
+    # The owner reads files sorted by random proposal ID. Tie each result to
+    # the exact source sent through pi rather than assuming any file order.
+    keys = [commitment("source", s.encode()) for s in programs]
+    rows = {entry["source_id"]: entry["status"] for entry in outcomes}
+    if set(keys) != rows.keys() or len(rows) != len(programs) or len(outcomes) != len(keys):
+        raise RuntimeError("missing, duplicate or unknown source receipt")
+    return [rows[key] for key in keys]
+
+
+def exercise(root, pi=False):
+    owner, record = setup(root)
+    programs = [(ROOT / "examples" / (name + ".rt")).read_text() for name in EXAMPLES]
+    statuses = []
+    if pi:
+        from integrations.pi.owner import PiSession
+
+        turns = [
+            dict(toolCalls=[dict(name="write_program", arguments={"program": source})])
+            for source in programs
+        ]
+        turns.append(dict(text="Finished the synthetic submissions."))
+        report = PiSession(
+            owner,
+            record.identity,
+            root / "agent",
+            BRIEF,
+            scenario=dict(schema=1, turns=turns),
+            deadline=590,
+        ).run()
         if (
-            sorted(statuses) != ["completed", "rejected"]
-            or (root / "public").read_bytes() != b"CASE-7"
-            or (root / "private").read_bytes() != b"private-only"
+            not report["sdk_completed"]
+            or report["remote_inference"]
+            or report["reconciliation_required"]
         ):
-            raise SystemExit("Unexpected outcome")
-        print(
-            "PASS · refused disclosure, accepted correction, verified both destinations."
-        )
+            raise RuntimeError("offline author session failed")
+        statuses = outcomes_in_source_order(programs, report["gateway_outcomes"])
+    else:
+        worker = OutboxWorker(record.build_gateway(owner), root / "outbox", root / "results")
+        for source, name, expected in zip(programs, EXAMPLES, OUTPUTS):
+            proposal = write_proposal(worker.outbox, source)
+            started = time.monotonic()
+            result = worker.process(proposal)
+            if worker.process(proposal) is not None:
+                raise RuntimeError("claimed proposal ran twice")
+            if expected is None:
+                if any((root / n).exists() for n in ("public", "private")):
+                    raise RuntimeError("rejected program produced a write")
+                if "data_safe" in str(result.data()):
+                    raise RuntimeError("private law appeared in the author view")
+            elif (root / "private").read_bytes() != expected or (
+                root / "public"
+            ).read_bytes() != b"CASE-7":
+                raise RuntimeError("incorrect file output")
+            statuses.append(result.status.value)
+            print(
+                name,
+                result.status.value,
+                round(time.monotonic() - started, 1),
+                "seconds",
+                flush=True,
+            )
+    if statuses != ["rejected", "completed", "completed"]:
+        raise RuntimeError("unexpected submission outcomes")
+    if (root / "private").read_bytes() != OUTPUTS[-1] or (
+        root / "public"
+    ).read_bytes() != b"CASE-7":
+        raise RuntimeError("final records differ")
+    return statuses
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--pi", action="store_true", help="use scripted calls through the isolated pi SDK"
+    )
+    with tempfile.TemporaryDirectory(prefix="proofguard-rattle-") as tmp:
+        print("Synthetic incident with two independent policies", flush=True)
+        print(exercise(Path(tmp), pi=parser.parse_args().pi))

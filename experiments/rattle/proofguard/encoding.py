@@ -11,10 +11,11 @@ import struct
 
 def commitment(domain: str, *parts: bytes) -> str:
     """PGW1 framing: domain and ordered fields, each prefixed by u64 BE length."""
-    framed = b"PGW1"
+    framed = hashlib.sha256(b"PGW1")
     for part in (domain.encode("ascii"), *parts):
-        framed += struct.pack(">Q", len(part)) + part
-    return hashlib.sha256(framed).hexdigest()
+        framed.update(struct.pack(">Q", len(part)))
+        framed.update(part)
+    return framed.hexdigest()
 
 
 def encode(value: object) -> bytes:
@@ -41,9 +42,7 @@ def encode(value: object) -> bytes:
         if isinstance(item, dict) and all(isinstance(key, str) for key in item):
             keys = sorted(item, key=lambda key: key.encode("utf-8"))
             return (
-                b"\x07"
-                + length(len(keys))
-                + b"".join(term(key) + term(item[key]) for key in keys)
+                b"\x07" + length(len(keys)) + b"".join(term(key) + term(item[key]) for key in keys)
             )
         raise ValueError("not a PGV1 canonical value")
 

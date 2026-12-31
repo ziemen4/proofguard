@@ -1,7 +1,13 @@
-"""Fixed IO transport codecs; application computation has already run in Rattle."""
+"""Fixed IO values; application computation has already run in Rattle."""
 
 from dataclasses import dataclass
 from enum import Enum
+
+from .model import ContractError
+
+
+class ProgramAborted(ContractError):
+    """A checked Rattle computation cancelled its current step of IO."""
 
 
 class EffectDenied(ValueError):

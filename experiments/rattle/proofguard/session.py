@@ -109,7 +109,7 @@ class AuthoringSession:
         ]
 
     def outcomes(self) -> list[dict]:
-        """Read the gateway result recorded for each proposal, oldest name first."""
+        """Read the gateway result recorded for each proposal, in proposal ID order."""
         return [
             json.loads(path.read_bytes())
             for path in sorted(self.worker.results.glob("*.json"))

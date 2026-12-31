@@ -1,0 +1,212 @@
+// The application computes its own payloads. A PGIO value only describes IO.
+// The owner holds every path, credential, endpoint grant and command template.
+pub type PGBytes = Vec<u8>;
+// Vectors already have the flat byte order that Bend obtains by flattening
+// its tree. These are identity operations and preserve ownership.
+pub type PGFlat = Vec<u8>;
+pub fn pg_flatten(bytes: PGBytes) -> PGFlat
+    ensures { result ≡ bytes }
+{ bytes }
+pub fn pg_unflatten(flat: PGFlat) -> PGBytes
+    ensures { result ≡ flat }
+{ flat }
+
+pub struct PGInputs {
+    // Missing snapshots are empty. A law can name each slot directly.
+    input0: PGBytes,
+    input1: PGBytes,
+    input2: PGBytes,
+    input3: PGBytes,
+    input4: PGBytes,
+    input5: PGBytes,
+    input6: PGBytes,
+    input7: PGBytes,
+    input8: PGBytes,
+    input9: PGBytes,
+    input10: PGBytes,
+    input11: PGBytes,
+    input12: PGBytes,
+    input13: PGBytes,
+    input14: PGBytes,
+    input15: PGBytes,
+    replies: Vec<PGReply>,
+}
+pub enum PGMethod { Get, Post, Put, Patch, Delete }
+pub struct PGRequest {
+    pub endpoint: u8,
+    pub method: PGMethod,
+    pub url: PGBytes,
+    pub headers: Vec<(PGBytes, PGBytes)>,
+    pub body: PGBytes,
+}
+pub enum PGHttpFailure { Unreachable, Timeout, Broken, Oversized }
+pub enum PGResponse { Response(u16, PGBytes), Failed(PGHttpFailure) }
+pub enum PGRunFailure { Unstarted, Timeout, Signalled, Oversized }
+pub enum PGExit { Exited(u8, PGBytes), Failed(PGRunFailure) }
+enum PGReply { Http(PGResponse), Run(PGExit) }
+
+pub enum PGEffect {
+    Write(u8, PGBytes),
+    Http(PGRequest),
+    Run(u8, Vec<PGBytes>),
+}
+pub struct PGIO {
+    pub effects: Vec<PGEffect>,
+    // 0 completed, 1 aborted, 2 awaiting the last call.
+    pub end: u8,
+}
+
+fn pg_copy(data: &PGBytes) -> PGBytes
+    ensures { result ≡ data.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(data.as_slice());
+    out
+}
+pub fn pg_input(index: u8, inputs: &PGInputs) -> PGBytes
+    ensures { index ≡ 0 → result ≡ inputs.now.input0 }
+    ensures { index ≡ 1 → result ≡ inputs.now.input1 }
+    ensures { index ≡ 2 → result ≡ inputs.now.input2 }
+    ensures { index ≡ 3 → result ≡ inputs.now.input3 }
+    ensures { index ≡ 4 → result ≡ inputs.now.input4 }
+    ensures { index ≡ 5 → result ≡ inputs.now.input5 }
+    ensures { index ≡ 6 → result ≡ inputs.now.input6 }
+    ensures { index ≡ 7 → result ≡ inputs.now.input7 }
+    ensures { index ≡ 8 → result ≡ inputs.now.input8 }
+    ensures { index ≡ 9 → result ≡ inputs.now.input9 }
+    ensures { index ≡ 10 → result ≡ inputs.now.input10 }
+    ensures { index ≡ 11 → result ≡ inputs.now.input11 }
+    ensures { index ≡ 12 → result ≡ inputs.now.input12 }
+    ensures { index ≡ 13 → result ≡ inputs.now.input13 }
+    ensures { index ≡ 14 → result ≡ inputs.now.input14 }
+    ensures { index ≡ 15 → result ≡ inputs.now.input15 }
+{
+    match index {
+        0 => pg_copy(&inputs.input0),
+        1 => pg_copy(&inputs.input1),
+        2 => pg_copy(&inputs.input2),
+        3 => pg_copy(&inputs.input3),
+        4 => pg_copy(&inputs.input4),
+        5 => pg_copy(&inputs.input5),
+        6 => pg_copy(&inputs.input6),
+        7 => pg_copy(&inputs.input7),
+        8 => pg_copy(&inputs.input8),
+        9 => pg_copy(&inputs.input9),
+        10 => pg_copy(&inputs.input10),
+        11 => pg_copy(&inputs.input11),
+        12 => pg_copy(&inputs.input12),
+        13 => pg_copy(&inputs.input13),
+        14 => pg_copy(&inputs.input14),
+        15 => pg_copy(&inputs.input15),
+        _ => Vec::new(),
+    }
+}
+pub fn pg_text(s: &str) -> PGBytes { s.as_bytes().to_vec() }
+pub fn pg_empty() -> PGBytes
+    ensures { result ≡ [] }
+{ Vec::new() }
+pub fn pg_append(mut left: PGBytes, right: PGBytes) -> PGBytes
+    ensures { result ≡ left ++ right }
+{
+    left.extend_from_bytes(right.as_slice());
+    left
+}
+pub fn pg_byte(byte: u8, mut tail: PGBytes) -> PGBytes
+    ensures { result ≡ byte ∷ tail }
+{
+    tail.insert(0, byte);
+    tail
+}
+
+pub fn pg_done() -> PGIO
+    ensures { result.effects ≡ [] }
+    ensures { result.end ≡ 0 }
+{ PGIO { effects: Vec::new(), end: 0 } }
+
+pub fn pg_abort() -> PGIO
+    ensures { result.effects ≡ [] }
+    ensures { result.end ≡ 1 }
+{ PGIO { effects: Vec::new(), end: 1 } }
+
+pub fn pg_write(destination: u8, bytes: PGBytes) -> PGIO
+    ensures { result.effects ≡ [ types.Write destination bytes ] }
+    ensures { result.end ≡ 0 }
+{
+    let mut effects = Vec::new();
+    effects.push(PGEffect::Write(destination, bytes));
+    PGIO { effects, end: 0 }
+}
+
+pub fn pg_write_before(destination: u8, bytes: PGBytes, mut next: PGIO) -> PGIO
+    ensures { result.effects ≡ types.Write destination bytes ∷ next.effects }
+    ensures { result.end ≡ next.end }
+{
+    next.effects.insert(0, PGEffect::Write(destination, bytes));
+    next
+}
+
+pub fn pg_get(endpoint: u8, url: PGBytes) -> PGRequest {
+    PGRequest { endpoint, method: PGMethod::Get, url, headers: Vec::new(), body: Vec::new() }
+}
+pub fn pg_post(endpoint: u8, url: PGBytes, body: PGBytes) -> PGRequest {
+    PGRequest { endpoint, method: PGMethod::Post, url, headers: Vec::new(), body }
+}
+pub fn pg_http_ok(response: &PGResponse) -> bool {
+    match response {
+        PGResponse::Response(code, _) => *code >= 200 && *code < 300,
+        PGResponse::Failed(_) => false,
+    }
+}
+pub fn pg_http_body(response: PGResponse) -> PGBytes {
+    match response {
+        PGResponse::Response(_, bytes) => bytes,
+        PGResponse::Failed(_) => Vec::new(),
+    }
+}
+pub fn pg_run_ok(result: &PGExit) -> bool {
+    match result {
+        PGExit::Exited(code, _) => *code == 0,
+        PGExit::Failed(_) => false,
+    }
+}
+pub fn pg_run_output(result: PGExit) -> PGBytes {
+    match result {
+        PGExit::Exited(_, bytes) => bytes,
+        PGExit::Failed(_) => Vec::new(),
+    }
+}
+
+// On replay, consume one result in program order. The host checks every
+// reconstructed prefix against its dispatch history before any further IO.
+pub fn pg_http<F: FnOnce(PGResponse, PGInputs) -> PGIO>(
+    mut inputs: PGInputs, request: PGRequest, next: F
+) -> PGIO
+    ensures { take 1 result.effects ≡ [ types.Http request ] }
+{
+    let mut out = if inputs.replies.is_empty() {
+        PGIO { effects: Vec::new(), end: 2 }
+    } else {
+        match inputs.replies.remove(0) {
+            PGReply::Http(response) => next(response, inputs),
+            PGReply::Run(_) => pg_abort(),
+        }
+    };
+    out.effects.insert(0, PGEffect::Http(request));
+    out
+}
+pub fn pg_run<F: FnOnce(PGExit, PGInputs) -> PGIO>(
+    mut inputs: PGInputs, command: u8, args: Vec<PGBytes>, next: F
+) -> PGIO
+    ensures { take 1 result.effects ≡ [ types.Run command args ] }
+{
+    let mut out = if inputs.replies.is_empty() {
+        PGIO { effects: Vec::new(), end: 2 }
+    } else {
+        match inputs.replies.remove(0) {
+            PGReply::Run(result) => next(result, inputs),
+            PGReply::Http(_) => pg_abort(),
+        }
+    };
+    out.effects.insert(0, PGEffect::Run(command, args));
+    out
+}

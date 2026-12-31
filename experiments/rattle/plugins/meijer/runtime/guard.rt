@@ -1,0 +1,65 @@
+// Pair(Pair(unary destination, Blob(bytes)), tail), terminated by Empty.
+// The host decoded a bounded tree. Never accept a malformed approval suffix.
+fn approvals(owner: &PGOwnerContext) -> Option<Vec<(u8, PGBytes)>> {
+    let mut index: usize = 0;
+    let mut items = Vec::new();
+    loop {
+        match &owner[index] {
+            PGPrivate::Empty => return Some(items),
+            PGPrivate::Pair(item, next) => {
+                if items.len() == 64 { return None; }
+                let (mut unary, value) = match &owner[*item] {
+                    PGPrivate::Pair(left, right) => (*left, *right),
+                    _ => return None,
+                };
+                let mut dest: u8 = 0;
+                loop {
+                    match &owner[unary] {
+                        PGPrivate::Empty => break,
+                        PGPrivate::Pair(left, right) => {
+                            if dest == 15 { return None; }
+                            match &owner[*left] {
+                                PGPrivate::Empty => (),
+                                _ => return None,
+                            }
+                            unary = *right;
+                            dest += 1;
+                        }
+                        _ => return None,
+                    }
+                }
+                match &owner[value] {
+                    PGPrivate::Blob(data) if data.len() <= 65536 => items.push((dest, data.clone())),
+                    _ => return None,
+                }
+                index = *next;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn contains_approval(approved: &[(u8, PGBytes)], dest: u8, data: &PGBytes) -> bool {
+    for (sink, bytes) in approved {
+        if *sink == dest && *bytes == *data { return true; }
+    }
+    false
+}
+
+pub fn dispatch(inputs: &PGInputs, batch: &PGIO, owner: &PGOwnerContext) -> bool {
+    let approved = match approvals(owner) {
+        Some(values) => values,
+        None => return false,
+    };
+    let mut total = 0;
+    for effect in &batch.effects {
+        match effect {
+            PGEffect::Write(sink, bytes) => {
+                total += bytes.len();
+                if !check_payload(*sink, bytes, inputs, approved.as_slice()) { return false; }
+            }
+            _ => return false,
+        }
+    }
+    within_budget(batch.effects.len(), total)
+}

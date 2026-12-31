@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "owner-report",
+  "intent": "Write the first input to the first output and finish.",
+  "sources": ["laws.rt"],
+  "bindings": [],
+  "laws": ["owner_report", "finished"],
+  "entrypoint": "main"
+}

@@ -17,7 +17,7 @@ import { relayEvent, visibleEvent, traceValue } from '../trace.mjs';
 import { LIMITS } from '../config.mjs';
 
 const execute = promisify(execFile);
-const SOURCE = 'pub fn plan(flag:u8,state:u8) -> u8 { 1 }\n';
+const SOURCE = 'fn main(inputs: PGInputs) -> PGIO { pg_done() }\n';
 
 test('relay omits growing snapshots and preserves final signatures', () => {
   const message = { role: 'assistant', content: [

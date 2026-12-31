@@ -51,9 +51,7 @@ class Claim:
     outbox: Path
 
     def encode(self) -> bytes:
-        return canonical(
-            {"schema": 1, "proposal": self.proposal, "outbox": str(self.outbox)}
-        )
+        return canonical({"schema": 1, "proposal": self.proposal, "outbox": str(self.outbox)})
 
     @classmethod
     def read(cls, path: Path) -> "Claim":
@@ -110,14 +108,17 @@ def capture_program(root: Path, proposal: str) -> str:
                 raise ContractError("proposal must be a bounded unlinked regular file")
             data = incoming.read(MAX_PROGRAM + 1)
             after = os.fstat(incoming.fileno())
-            stamps = lambda row: (
-                row.st_dev,
-                row.st_ino,
-                row.st_size,
-                row.st_mtime_ns,
-                row.st_ctime_ns,
-                row.st_nlink,
-            )
+
+            def stamps(row):
+                return (
+                    row.st_dev,
+                    row.st_ino,
+                    row.st_size,
+                    row.st_mtime_ns,
+                    row.st_ctime_ns,
+                    row.st_nlink,
+                )
+
             if len(data) > MAX_PROGRAM or stamps(before) != stamps(after):
                 raise ContractError("proposal changed during capture")
             return text(data.decode("utf-8"), "Rattle program")
@@ -152,9 +153,7 @@ class OutboxWorker:
         self.gateway = gateway
         for path in (outbox, results):
             if not path.is_absolute():
-                raise ContractError(
-                    "outbox and results must be absolute owner-selected paths"
-                )
+                raise ContractError("outbox and results must be absolute owner-selected paths")
         self.outbox, self.results = outbox.resolve(), results.resolve()
         code = Path(__file__).resolve().parents[1]
         protected = (
@@ -164,6 +163,7 @@ class OutboxWorker:
             *gateway.session.get_programs(),
             gateway.admission.toolchain.source.resolve(),
             gateway.admission.toolchain.kernel.resolve(),
+            gateway.admission.toolchain.standard.resolve(),
         )
         if overlaps(self.outbox, self.results) or any(
             overlaps(self.outbox, path) for path in protected
@@ -234,8 +234,7 @@ class OutboxWorker:
                     Status.REJECTED,
                     "mandatory_obligation_failed",
                     source_id=source_id,
-                    diagnostics=exc.feedback
-                    or "Program rejected by gateway verification.",
+                    diagnostics=exc.feedback or "Program rejected by gateway verification.",
                 )
             except ExecutionRefused:
                 result = ProposalResult(
@@ -295,9 +294,7 @@ class OutboxWorker:
             if entry.name.endswith(".rt") and PROPOSAL_ID.fullmatch(entry.name[:-3])
         )
         return tuple(
-            result
-            for proposal in selected
-            if (result := self.process(proposal)) is not None
+            result for proposal in selected if (result := self.process(proposal)) is not None
         )
 
     def watch(self, interval: float = 0.1):

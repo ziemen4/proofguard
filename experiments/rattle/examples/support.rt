@@ -1,3 +1,13 @@
-pub fn plan(flag:u8,state:u8) -> u8 {
-    if flag == 1 { 1 } else { 2 }
+fn describe(details: PGBytes) -> PGBytes {
+    if details.is_empty() {
+        pg_text("Awaiting diagnostics")
+    } else {
+        pg_append(pg_text("Evidence: "), details)
+    }
+}
+
+fn main(inputs: PGInputs) -> PGIO {
+    let ticket = pg_input(0, &inputs);
+    let note = describe(pg_input(1, &inputs));
+    pg_write_before(0, ticket, pg_write(1, note))
 }

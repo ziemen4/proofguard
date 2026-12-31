@@ -1,0 +1,1 @@
+ensures first_lookup { take 1 result.effects ≡ [ types.Run 0 [ inputs.input0 ] ] }

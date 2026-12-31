@@ -1,96 +1,89 @@
 # ProofGuard for Rattle
 
-This experiment runs the ProofGuard workflow with Rattle and AnTT. The agent submits a small Rattle controller. The owner’s worker proves its behavior against the enrolled rules, runs the checked executable, then performs the selected effects. The Bend2 implementation remains the default at the repository root.
+An agent writes a Rattle function. The owner supplies its inputs, destinations and laws. The worker checks the same source against every enrolled plugin before it supplies private bytes. Only the gateway can act on the resulting requests.
 
-**Use synthetic inputs only.** Upstream describes Rattle as an unaudited research preview and [excludes hostile source from its threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md). This port accepts a restricted expression grammar. Its parser, source generator, host, containers and toolchain are trusted. The generated controller proofs do not verify the Python host or the services it calls.
+**Use synthetic data.** This is an experimental port of [ProofGuard](../../README.md). Bend2 remains the default. Rattle is a research preview and its [threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) excludes hostile source. The experiment trusts the toolchain, proof cache, source analysis, host and isolation mechanisms.
 
-## Run the demo
+## A ticket with two destinations
 
-Follow [Setup](#setup) first. From `experiments/rattle`, choose the direct worker or the sandboxed pi SDK.
-
-```sh
-python3 -B demo.py
-python3 -B demo.py --pi
-```
-
-Both run the same task in a temporary directory. A scripted proposal first tries to send the synthetic private note to the public outbox. The gateway refuses. A second proposal puts the public case ID in the outbox and uses the private destination for the internal record. The demo checks the exact contents. The pi scenario uses the real SDK and a scripted provider with no credentials, network inference or live model. The direct demo checks that an already claimed proposal cannot run again.
-
-The interesting files are small.
-
-| File | Role |
-| --- | --- |
-| `examples/support.rt` | Agent program. Chooses one of two permitted behaviors based on an owner input bit. |
-| `examples/rejected.rt` | Negative control for the same enrollment. |
-| `examples/support.json` | Synthetic owner configuration. The demo substitutes fresh destinations and an expiry. |
-| `plugins/support.rt` | Owner requirement for each input. |
-| `plugins/noninterference.rt` | Example relational rule. The action must stay the same when the flag changes. |
-| `plugins/no_repeat.rt` | Example rule for the actions immediately following a call. Cross-proposal idempotency still needs durable application state. |
-| `examples/chain.rt`, `plugins/chain.rt` | Two calls with response-dependent continuation. See `tests/test_gateway.py` for the local command and loopback service. |
-
-## How a proposal runs
-
-1. **Enrollment.** The owner fixes the input snapshots, action names and bindings, permitted destinations, HTTP endpoints, exact command templates, expiry and mandatory plugins. The enrollment captures rule files by value. It commits to the host, controller, session, compiler and checked logic cache. The agent receives only the public brief, action aliases and constrained signature.
-2. **Submission.** The sandbox exposes read and write_program. The latter publishes a complete `.rt` file under an opaque proposal ID. The worker claims the ID durably and archives the source. A repeated ID cannot run again. A new ID represents a separate request.
-3. **Checking.** `proofguard/language.py` parses the entire source. It regenerates a closed Rattle expression in `proofguard/stdlib/controller.rt.in`. The generated program evaluates both hypothetical flag values at each possible phase. The owner predicates and named postconditions must all check. The worker runs Rattle’s theorem and verdict stages in a network-disabled container without owner files. A failed obligation yields a generic public rejection and private diagnostics. Every submission is checked anew.
-4. **Execution.** The worker archives the attempt first. It verifies the artifact digest and passes the exact ELF bytes to a fresh container with no host mounts or network. The program returns both action indexes in one byte, encoded as `32 + low + 8 * high`. The host picks the relevant half using the enrolled flag. It binds opaque inputs and responses only at dispatch. A compiler rejection never invokes the evaluator.
-5. **Effects.** The host authorizes the full step, archives its commitments, and executes writes in order, followed by at most one enrolled HTTP request or command. It records the result and selects the next verified phase. An uncertain external effect requires reconciliation. A batch has no global rollback.
-
-The compiler and native process see neither raw input bytes nor the actual flag. The compiler does see the synthetic proposal, the generated constraints and the private owner rule source. The owner must trust the compiler and its build environment with those rules.
-
-## Authoring
-
-The agent API is a restricted Rattle function.
+Publish the ticket ID, then write an internal diagnostic. Only the internal file may depend on the diagnostic input. Here is [one submission](examples/support.rt).
 
 ```rust
-pub fn plan(flag:u8,state:u8) -> u8 {
-    if state == 0 { 1 } else {
-        if state == 1 { 2 } else { 0 }
+fn describe(details: PGBytes) -> PGBytes {
+    if details.is_empty() {
+        pg_text("Awaiting diagnostics")
+    } else {
+        pg_append(pg_text("Evidence: "), details)
     }
+}
+
+fn main(inputs: PGInputs) -> PGIO {
+    let ticket = pg_input(0, &inputs);
+    let note = describe(pg_input(1, &inputs));
+    pg_write_before(0, ticket, pg_write(1, note))
 }
 ```
 
-The flag is 1 when the selected owner input is nonempty. An absent flag is 0. A byte containing the character 0 is nonempty. State 0 starts the workflow. After call number k, a 2xx HTTP response or command exit 0 selects state 2k−1. Failure selects 2k. Only the latest successful response can supply bytes to the next action. An error step cannot call again. The owner chooses a finite bound of up to eight calls. The tests exercise two calls end to end and the eight-call bound at the source generation layer.
+The owner fixes the public value and leaves the internal wording open. [The demo](demo.py) enrolls two independent packages.
 
-Expressions support unsigned byte constants, the two input names, comparisons in nested if/else branches and a single arithmetic operation at each leaf. Arbitrary declarations, imports, unsafe blocks, annotations, macros, loops and external functions are outside the grammar. The agent selects among up to eight owner-configured actions. Each action contains ordered writes and optionally one last HTTP request or command. Data comes from a frozen input, an owner literal or the latest successful response. No raw byte parsing, arbitrary text generation or unrestricted native programs are available to the planner.
+- [Meijer](plugins/meijer/README.md) checks information flow and file policy. Here it also requires the sequence 0, 1.
+- [Ticket](plugins/ticket/laws.rt) puts three postconditions on `main`. On return the first write must put the original ID in slot 0, the batch must contain exactly two effects, and it must finish successfully.
 
-## Plugins
+| Source | Meijer | Ticket | Result |
+| --- | --- | --- | --- |
+| [Private choice](examples/rejected.rt) | Refuses a public headline selected by private bytes | Skipped | No files |
+| [Wrong ID](examples/wrong_id.rt) | Pass | Refuses the public word `Filed` | No files |
+| [Evidence](examples/support.rt) | Pass | Pass | Public ID and a diagnostic note |
+| [Incident](examples/alternative.rt) | Pass | Pass | Public ID and a summary assembled from both inputs |
 
-- `rattle` captures an owner-written `permit` function. The same closed grammar applies to the owner predicate, which must return 1. It can compare alternate decisions across flag values and phases. The six base arguments denote start, first success and first error at each flag value. Further rounds append pairs such as `ok20, ok21, error20, error21` for the second call.
-- `allow` gives a per-state list of permitted indexes. The host derives Rattle proof obligations for each row. The owner must cover the entire enrolled horizon.
-- `flow` labels inputs, write destinations, endpoints and commands public or private. It treats response bytes as private, forbids direct flows to public capabilities and requires equal action indexes across private flags or a private response status. This conservative plugin implements part of Meijer’s information-flow idea. It does not reproduce the entire Bend2 Meijer plugin or establish security against timing, resource, service or repeated-observation channels.
+The direct and pi demos submit the private choice followed by both valid programs. The [gateway tests](tests/test_gateway.py) separately check the wrong ID and the specific proof goal that stops each rejected program. The pi demo uses the real SDK with a scripted offline provider. It exercises the harness. Model performance needs a separate study.
 
-The owner checks the intended meaning of every action. An action name is only an alias. A compromised or overpowered enrolled command remains dangerous. Never enroll broad shell access. This experiment uses local fixtures.
-
-## Owner CLI
-
-Run `python3 -I -B proofguard/cli.py --help`. The owner first uses `enroll --authority DIR --config CONFIG` for a prepared synthetic config with absolute destinations and a fresh expiry. Subsequent commands take `--authority DIR --enrollment ID`.
-
-- `task` exports only the public view.
-- `preview --source FILE` runs the proof checks without executing a native program or applying effects.
-- `watch --outbox DIR --results DIR` starts the pull worker. Add `--once` for one polling pass.
-
-Keep configuration, input and rule files, credentials, artifacts and the authority directory outside the sandbox and version control. Nothing here installs a daemon, updates a running supervisor or configures an inference provider.
+The earlier [controller prototype](https://github.com/ziemen4/proofguard/tree/b597b9bb90a60f69a1b6b3ebcf82e9f7e5749565/experiments/rattle) accepted action numbers. This version accepts the program itself. Old enrollments must be recreated.
 
 ## Setup
 
-No Bend executable, kernel or interpreter is invoked. The Python gateway, audit, session, network and command modules and the pi bridge derive from ProofGuard PGRun revision `3f96b7b05c8ecf2f81e5528f44d5828d170ba0a1`. The Rattle backend, owner schema, predicates, frame and tests live here.
+Use Linux x86-64 with AVX2, Docker, Bubblewrap, Python 3.12, Node 22.23.4, zstd and GNU binutils. The checker uses two CPUs and a 6,200 MiB container memory limit. Run checks serially. Allow extra memory for the host.
 
-For a fresh installation use Linux x86-64 with AVX2, Python 3.12, Docker, Bubblewrap, Node 22.23.4 and the pinned Ubuntu image from `proofguard/toolchain.py`. The offline installer takes the [unofficial v0.2.0 Linux x86-64 toolchain archive](https://github.com/rattle-tools/rattle-toolchain/releases/tag/v0.2.0) built from upstream `3237c1496bb7566637d2bacf51c67d8c984d4e56`. It checks the archive digest and creates a fresh `.runtime`. The digest pins the selected build. Independent compiler provenance remains outside this test.
+From the repository root, download the [community toolchain](https://github.com/rattle-tools/rattle-toolchain/releases/tag/v0.2.0) and the matching standard library. Setup verifies the archive, streams one pinned GHCR layer and checks the digest of each extracted library artifact. The resulting `.runtime` takes about 1 GiB. The library download is about 2 GiB.
 
 ```sh
 cd experiments/rattle
 docker pull ubuntu@sha256:cd1dba651b3080c3686ecf4e3c4220f026b521fb76978881737d24f200828b2b
-bash tools/setup.sh /path/to/archive.tar.gz
-(cd integrations/pi && npm ci --ignore-scripts)
+archive=rattle-0.2.0-linux-x86_64.tar.gz
+curl -fL "https://github.com/rattle-tools/rattle-toolchain/releases/download/v0.2.0/$archive" -o "/tmp/$archive"
+bash tools/setup.sh "/tmp/$archive" --fetch-standard
+npm ci --ignore-scripts --prefix integrations/pi
 ```
 
-## Tests
+For offline setup, replace `--fetch-standard` with the path to the compressed layer whose SHA-256 is pinned in [install_standard.py](tools/install_standard.py). The Docker image must already be local. The [upstream revision](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) and compiler build are pinned. A digest identifies the selected bytes. It cannot establish that the distributor built them correctly.
 
-The test suite uses temporary files, a local HTTP server and fixed synthetic commands.
+## Run and test
 
 ```sh
+python3 -B demo.py
+python3 -B demo.py --pi
 python3 -B -m unittest discover -v
 node --test integrations/pi/tests/proofguard.test.mjs
 ```
 
-A cold admission generates one image for the start and two per allowed call. More rounds increase compile time even if the action stops early. Production use would need a hardened compiler path, a broader and more efficient expression language, independent review of the host-to-program binding and evidence of equivalence for any Bend plugins being replaced.
+Both demos use temporary directories. The direct demo checks exact bytes and refuses a second claim of a proposal. The suites run the real checker, a local HTTP server, an enrolled command and the isolated pi author. No provider account is necessary.
+
+## The execution path
+
+1. **Enrollment** freezes all plugin packages, private data, the toolchain, expiry and destination bindings. The agent sees [the interface](proofguard/stdlib/effects.rt) and a task through the harness. It can submit source with `write_program`.
+2. **Admission** checks a foundation build and one build per enrolled plugin. Each uses the same captured `main`. The worker adds the owner's clauses, checks Rattle's theorem and requires a native executable from `verdict`. A failed check stops the proposal. A preview never runs the program and cannot authorize a later submission.
+3. **Execution** starts after the worker records an attempt. It revalidates the source, specifications, receipts and executable digests. The foundation executable receives the enrolled snapshots and call history in a networkless container. A plugin guard can veto a step. The gateway checks that each guard returns the identical requested effects.
+4. **Dispatch** binds numbered slots to owner resources. The [command and HTTP example](examples/chain.rt) uses command output in a POST and the HTTP reply in a file. The host checks the exact prefix of earlier requests on replay. It never repeats a dispatched call to reconstruct a continuation. A later abort cannot undo an earlier call.
+5. **Recovery** uses durable claims and owner audit records. A crash after dispatch can leave an uncertain outcome. Reconcile it before submitting fresh work.
+
+Use [the owner CLI](proofguard/cli.py) with `enroll`, `task`, `preview` and `watch`. [The CLI test](tests/test_cli.py) is a minimal enrollment. The [continuation tests](tests/test_continuations.py) exercise both HTTP success and failure.
+
+## Shared code
+
+The [parity test](tests/test_parity.py) compares nine modules with the Bend2 tree, including dispatch, HTTP, commands, owner configuration and the pi owner. It permits import changes for the local backend and ignores documentation and formatting. Run the tests from this checkout so the comparison has both trees. The test can catch drift in shared code. It cannot establish equivalence between the two language backends.
+
+## Scope
+
+The port preserves the owner, worker and harness roles. Rattle uses byte vectors, closures for replies, and AnTT contracts. Bend packages and source files need translation. The foundation accepts a restricted Rattle module with pure helpers. Meijer checks a smaller file-only fragment and refuses unsupported syntax. HTTP and commands require appropriate owner policies and enrolled capabilities. The example [lookup law](plugins/lookup/laws.rt) only constrains the first command.
+
+Postconditions on `main` describe returning executions. They do not prove termination, the accuracy of a diagnosis, or that a remote service acted. The trusted parser, Rattle frontend, standard library evidence, generated runner, Python framing and gateway remain part of the argument. The tests exercise concrete executions and rejection cases. They do not establish semantic equivalence for every Bend2 program.

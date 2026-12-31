@@ -21,8 +21,8 @@ for ln in (src / "rattle/logic/linux/table/model.lock").read_text().splitlines()
             lines[
                 next(
                     i
-                    for i, l in enumerate(lines)
-                    if l.startswith(("-- SPDX-License-Identifier: ", "-- Modified by "))
+                    for i, line in enumerate(lines)
+                    if line.startswith(("-- SPDX-License-Identifier: ", "-- Modified by "))
                 )
                 + 1 :
             ]
@@ -31,9 +31,7 @@ for ln in (src / "rattle/logic/linux/table/model.lock").read_text().splitlines()
     rel = name.split("/", 3)[3]
     to = folder / rel
     to.parent.mkdir(parents=True, exist_ok=True)
-    to.write_text(
-        re.sub(r"(?<![A-Za-z0-9_])X86(?:User)?\.(?=[A-Z])", "RattleCallTable.", data)
-    )
+    to.write_text(re.sub(r"(?<![A-Za-z0-9_])X86(?:User)?\.(?=[A-Z])", "RattleCallTable.", data))
     parent = folder
     for part in rel.removesuffix(".antt").split("/"):
         children.setdefault(parent, {})["pub mod " + part + "\n"] = 1

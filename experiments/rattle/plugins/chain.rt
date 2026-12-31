@@ -1,9 +1,0 @@
-pub fn permit(start0:u8,start1:u8,ok0:u8,ok1:u8,error0:u8,error1:u8,ok20:u8,ok21:u8,error20:u8,error21:u8) -> u8 {
-    if ok0 != 2 { 0 } else {
-        if ok1 != 2 { 0 } else {
-            if ok20 != 3 { 0 } else {
-                if ok21 != 3 { 0 } else { 1 }
-            }
-        }
-    }
-}

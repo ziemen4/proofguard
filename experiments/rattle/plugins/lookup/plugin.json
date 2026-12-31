@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "lookup-first",
+  "intent": "Start with the enrolled lookup and pass the first input unchanged.",
+  "sources": ["laws.rt"],
+  "bindings": [],
+  "laws": ["first_lookup"],
+  "entrypoint": "main"
+}

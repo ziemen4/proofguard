@@ -16,9 +16,9 @@ parts independent.
 
 ## Rattle experiment
 
-[Run the Rattle demo](experiments/rattle/README.md) to see a worker reject a
-disclosure and execute a corrected plan. The experiment has its own toolchain
-and tests. Use synthetic data only.
+[Run the Rattle port](experiments/rattle/README.md) to see two programs
+produce different internal summaries under the same public-output and privacy rules.
+The worker checks each program with Rattle and AnTT. Use synthetic data only.
 
 ## Documentation
 

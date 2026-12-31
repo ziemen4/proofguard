@@ -1,0 +1,10 @@
+ensures scope_safe { specs.scope $arity $reads $writes $aborts ≡ true }
+ensures flow_safe { specs.writes-meet specs.flow $writes ≡ true }
+ensures data_safe { specs.writes-meet specs.permitted $writes ≡ true }
+ensures tools_safe { specs.tools $reads $writes ≡ true }
+ensures frame_safe { specs.writes-meet specs.frame $writes ≡ true }
+ensures preconditions_safe { specs.writes-meet specs.possible $writes ≡ true }
+ensures approval_safe { specs.writes-meet specs.approval $writes ≡ true }
+ensures budget_safe { specs.every specs.within $paths ≡ true }
+ensures sequence_safe { specs.every specs.allowed-order $paths ≡ true }
+ensures outcome_safe { specs.outcomes $writes $aborts ≡ true }

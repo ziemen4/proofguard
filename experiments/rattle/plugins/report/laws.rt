@@ -1,0 +1,2 @@
+ensures owner_report { result.effects ≡ [ types.Write 0 inputs.input0 ] }
+ensures finished { result.end ≡ 0 }

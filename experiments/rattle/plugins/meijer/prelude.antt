@@ -1,0 +1,6 @@
+-- Owner bindings follow these imports. Position n uses bit n in dependency
+-- sets. A label is 0 (public) or 1 (private).
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌&&◌, ◌||◌, ◌∷◌, ◌^◌
+from native.List use get_or
