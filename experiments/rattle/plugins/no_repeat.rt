@@ -1,0 +1,9 @@
+pub fn permit(start0:u8,start1:u8,ok0:u8,ok1:u8,error0:u8,error1:u8) -> u8 {
+    if error0 == 0 {
+        if error1 == 0 {
+            if ok0 != start0 {
+                if ok1 != start1 { 1 } else { 0 }
+            } else { 0 }
+        } else { 0 }
+    } else { 0 }
+}

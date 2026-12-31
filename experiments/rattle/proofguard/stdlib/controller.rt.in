@@ -1,0 +1,37 @@
+#![targets("x86_64-linux")]
+// Each pair observes the same program at both possible values of the input.
+// The verifier checks all outcomes before the gateway observes a private flag.
+pub struct Controller {
+    pub start0:u8, pub start1:u8,
+    pub ok0:u8, pub ok1:u8,
+    pub error0:u8, pub error1:u8,
+    RULE_FIELDS
+}
+#[total]
+pub fn checked() -> Controller
+CLAUSES
+{
+    let off:u8 = 0;
+    let on:u8 = 1;
+    let initial:u8 = 0;
+    let success:u8 = 1;
+    let failure:u8 = 2;
+    let start0:u8 = START0;
+    let start1:u8 = START1;
+    let ok0:u8 = OK0;
+    let ok1:u8 = OK1;
+    let error0:u8 = ERROR0;
+    let error1:u8 = ERROR1;
+    RULE_BODIES
+    Controller {
+        start0, start1, ok0, ok1, error0, error1,
+        RULE_VALUES
+    }
+}
+
+// Every selector occupies three bits. No private value crosses the process boundary.
+#[total]
+fn main() -> u8 {
+    let Controller { start0, start1, ok0, ok1, error0, error1, RULE_VALUES } = checked();
+    32 + LOW + HIGH * 8
+}

@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+step=$1; shift
+flags=()
+if [ "$step" != logic ]; then flags=(--checked-logic cache); fi
+exec /bench/toolchain/bin/rattle "$step" --threads 2 --logic-hashes hashes $(cat args) "${flags[@]}" "$@"

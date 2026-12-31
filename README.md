@@ -14,6 +14,12 @@ files, calling enrolled HTTP endpoints and running enrolled commands.
 Any plugin works with any harness; `tests/core/test_boundaries.py` keeps the three
 parts independent.
 
+## Rattle experiment
+
+[Run the Rattle demo](experiments/rattle/README.md) to see a worker reject a
+disclosure and execute a corrected plan. The experiment has its own toolchain
+and tests. Use synthetic data only.
+
 ## Documentation
 
 Start with [docs/introduction.md](docs/introduction.md) and the
