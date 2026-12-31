@@ -1,0 +1,8 @@
+fn title(details: PGBytes) -> PGBytes {
+    if details.is_empty() { pg_text("Investigating") } else { pg_text("Confirmed") }
+}
+
+fn main(inputs: PGInputs) -> PGIO {
+    let headline = title(pg_input(1, &inputs));
+    pg_write_before(0, headline, pg_write(1, pg_input(1, &inputs)))
+}

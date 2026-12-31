@@ -1,0 +1,83 @@
+-- Meijer decides from the program summary. The extractor sees no labels,
+-- grants, budget or automata. Every row is [destination, dependencies, shape].
+-- Shape 0 means empty, 1 nonempty and 2 unknown.
+abbrev pub every : {A : Type 0} → (A → Bool) → List A → Bool
+every _ [] = true
+every p (x ∷ xs) = p x && every p xs
+
+abbrev pub member : ℕ → List ℕ → Bool
+member _ [] = false
+member i (x ∷ xs) = eqb i x || member i xs
+
+abbrev pub writes-meet : (ℕ → ℕ → ℕ → Bool) → List (List ℕ) → Bool
+writes-meet _ [] = true
+writes-meet p ((i ∷ d ∷ s ∷ []) ∷ rest) = p i d s && writes-meet p rest
+writes-meet _ _ = false
+
+abbrev pub visible : ℕ → ℕ → Bool
+visible clearance deps = eqb clearance 1 || eqb (bit_and deps private-mask) 0
+
+abbrev pub scoped : ℕ → ℕ → ℕ → Bool
+scoped i d s = ltb i (length sinks) && ltb d (2 ^ input-count) && leb s 2
+
+abbrev pub scope : ℕ → List ℕ → List (List ℕ) → List ℕ → Bool
+scope arity reads writes aborts =
+    eqb arity input-count && every (λ i. ltb i arity) reads &&
+    writes-meet scoped writes && every (λ d. ltb d (2 ^ arity)) aborts
+
+abbrev pub flow : ℕ → ℕ → ℕ → Bool
+flow i _ _ = leb planner (get_or sinks i 0)
+
+abbrev pub permitted : ℕ → ℕ → ℕ → Bool
+permitted i d s = flow i d s && visible (get_or sinks i 0) d
+
+-- Operations 0 and 1 are input and write, respectively. Unknown grants reject.
+abbrev pub tools : List ℕ → List (List ℕ) → Bool
+tools reads writes = every (λ op. leb op 1) operations &&
+    (eqb (length reads) 0 || member 0 operations) &&
+    (eqb (length writes) 0 || member 1 operations)
+
+abbrev pub frame : ℕ → ℕ → ℕ → Bool
+frame i _ _ = member i writable
+
+-- Condition 16 requires nonempty bytes. A smaller index requires the
+-- payload to equal that input. The guard checks the concrete bytes.
+abbrev pub possible : ℕ → ℕ → ℕ → Bool
+possible i _ shape = every
+    (λ c. cond (eqb c 16) (not (eqb shape 0)) (ltb c input-count))
+    (get_or conditions i [])
+
+abbrev pub approval : ℕ → ℕ → ℕ → Bool
+approval i _ _ = not (member i required) || member i available
+
+abbrev pub within : List ℕ → Bool
+within path = leb (length path) write-limit
+
+-- A machine contains [initial], accepting states, then the rows in order.
+-- State 8 denotes a missing transition and cannot become accepting.
+abbrev pub follow : List (List ℕ) → ℕ → List ℕ → ℕ
+follow _ state [] = state
+follow rows state (i ∷ rest) = follow rows (get_or (get_or rows state []) i 8) rest
+
+abbrev pub accepts : List ℕ → List (List ℕ) → Bool
+accepts path ((initial ∷ []) ∷ finals ∷ rows) = member (follow rows initial path) finals
+accepts _ _ = false
+
+abbrev pub allowed-order : List ℕ → Bool
+allowed-order path = within path && every (accepts path) machines
+
+-- Whether the proposal succeeds is visible to the planner, even when the
+-- payload is private. Count dependencies of any guard that can change it.
+abbrev pub observable : ℕ → ℕ → ℕ → Bool
+observable deps shape c = cond (eqb c 16)
+    (eqb shape 1 || visible planner deps)
+    (visible planner deps && visible planner (2 ^ c))
+
+abbrev pub safe-outcome : ℕ → ℕ → ℕ → Bool
+safe-outcome i d s =
+    every (observable d s) (get_or conditions i []) &&
+    (visible planner d ||
+      (not (member i required) && eqb byte-limit 65536 && eqb total-limit 1048576))
+
+abbrev pub outcomes : List (List ℕ) → List ℕ → Bool
+outcomes writes aborts = writes-meet safe-outcome writes && every (visible planner) aborts

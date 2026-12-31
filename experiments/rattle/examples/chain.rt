@@ -1,0 +1,19 @@
+fn main(inputs: PGInputs) -> PGIO {
+    let mut args = Vec::new();
+    args.push(pg_input(0, &inputs));
+    pg_run(inputs, 0, args, |exit, remaining| {
+        if !pg_run_ok(&exit) {
+            pg_abort()
+        } else {
+            let url = pg_input(1, &remaining);
+            let body = pg_append(pg_text("Ticket "), pg_run_output(exit));
+            pg_http(remaining, pg_post(0, url, body), |reply, rest| {
+                if pg_http_ok(&reply) {
+                    pg_write(0, pg_append(pg_text("Received "), pg_http_body(reply)))
+                } else {
+                    pg_abort()
+                }
+            })
+        }
+    })
+}

@@ -1,0 +1,10 @@
+fn main(inputs: PGInputs) -> PGIO {
+    let request = pg_get(0, pg_input(0, &inputs));
+    pg_http(inputs, request, |reply, remaining| {
+        if pg_http_ok(&reply) {
+            pg_write(0, pg_http_body(reply))
+        } else {
+            pg_abort()
+        }
+    })
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "meijer-source-guardrails",
+  "intent": "Constrain data flow, writes, outcomes and ordering for a Rattle program.",
+  "sources": ["prelude.antt", "owner/classifications.antt", "owner/policy.antt", "rules.antt", "laws.rt", "owner/conditions.rt", "runtime/guard.rt"],
+  "bindings": ["owner/classifications.antt", "owner/policy.antt", "owner/conditions.rt"],
+  "laws": ["scope_safe", "flow_safe", "data_safe", "tools_safe", "frame_safe", "preconditions_safe", "approval_safe", "budget_safe", "sequence_safe", "outcome_safe"],
+  "entrypoint": "dispatch",
+  "checker": "analysis/check.mjs"
+}

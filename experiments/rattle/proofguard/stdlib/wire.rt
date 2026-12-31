@@ -1,0 +1,135 @@
+// Only the private runner handles stdin and stdout. It receives immutable
+// snapshots after admission and returns the typed transcript to the gateway.
+use std::io::{Read, Write};
+
+pub enum PGPrivate { Empty, Blob(PGBytes), Pair(usize, usize) }
+pub type PGOwnerContext = Vec<PGPrivate>;
+
+struct Reader { bytes: PGBytes, offset: usize }
+impl Reader {
+    fn byte(&mut self) -> u8 {
+        let b = self.bytes[self.offset];
+        self.offset += 1;
+        b
+    }
+    fn number(&mut self) -> usize {
+        u32::from_be_bytes([self.byte(), self.byte(), self.byte(), self.byte()]) as usize
+    }
+    fn blob(&mut self) -> PGBytes {
+        let n = self.number();
+        let start = self.offset;
+        self.offset += n;
+        self.bytes[start..self.offset].to_vec()
+    }
+    fn input(&mut self) -> PGInputs {
+        assert!(self.number() == 0x50474931);
+        let mut snapshots = Vec::new();
+        for _ in 0..self.byte() { snapshots.push(self.blob()); }
+        let mut replies = Vec::new();
+        for _ in 0..self.byte() {
+            replies.push(match self.byte() {
+                0 => PGReply::Http(PGResponse::Response(self.number() as u16, self.blob())),
+                1 => PGReply::Http(PGResponse::Failed(match self.byte() {
+                    0 => PGHttpFailure::Unreachable, 1 => PGHttpFailure::Timeout,
+                    2 => PGHttpFailure::Broken, 3 => PGHttpFailure::Oversized, _ => panic!(),
+                })),
+                2 => PGReply::Run(PGExit::Exited(self.byte(), self.blob())),
+                3 => PGReply::Run(PGExit::Failed(match self.byte() {
+                    0 => PGRunFailure::Unstarted, 1 => PGRunFailure::Timeout,
+                    2 => PGRunFailure::Signalled, 3 => PGRunFailure::Oversized, _ => panic!(),
+                })),
+                _ => panic!(),
+            });
+        }
+        let mut values = snapshots.into_iter();
+        PGInputs {
+            input0: values.next().unwrap_or_default(),
+            input1: values.next().unwrap_or_default(),
+            input2: values.next().unwrap_or_default(),
+            input3: values.next().unwrap_or_default(),
+            input4: values.next().unwrap_or_default(),
+            input5: values.next().unwrap_or_default(),
+            input6: values.next().unwrap_or_default(),
+            input7: values.next().unwrap_or_default(),
+            input8: values.next().unwrap_or_default(),
+            input9: values.next().unwrap_or_default(),
+            input10: values.next().unwrap_or_default(),
+            input11: values.next().unwrap_or_default(),
+            input12: values.next().unwrap_or_default(),
+            input13: values.next().unwrap_or_default(),
+            input14: values.next().unwrap_or_default(),
+            input15: values.next().unwrap_or_default(),
+            replies,
+        }
+    }
+    fn owner(&mut self) -> PGOwnerContext {
+        let mut tree = Vec::new();
+        for _ in 0..self.number() {
+            tree.push(match self.byte() {
+                0 => PGPrivate::Empty,
+                1 => PGPrivate::Blob(self.blob()),
+                2 => PGPrivate::Pair(self.number(), self.number()),
+                _ => panic!(),
+            });
+        }
+        tree
+    }
+}
+
+fn put_blob(frame: &mut PGBytes, data: PGBytes) {
+    assert!(data.len() <= 65536);
+    frame.extend((data.len() as u32).to_be_bytes());
+    frame.extend(data);
+}
+fn encode(io: PGIO) -> PGBytes {
+    assert!(io.effects.len() <= 24);
+    let mut frame = pg_text("PGO1");
+    frame.push(io.end);
+    frame.push(io.effects.len() as u8);
+    for operation in io.effects {
+        match operation {
+            PGEffect::Write(index, bytes) => {
+                frame.push(0);
+                frame.push(index);
+                put_blob(&mut frame, bytes);
+            }
+            PGEffect::Http(request) => {
+                frame.push(1);
+                frame.push(request.endpoint);
+                frame.push(match request.method {
+                    PGMethod::Get => 0, PGMethod::Post => 1, PGMethod::Put => 2,
+                    PGMethod::Patch => 3, PGMethod::Delete => 4,
+                });
+                put_blob(&mut frame, request.url);
+                assert!(request.headers.len() <= 16);
+                frame.push(request.headers.len() as u8);
+                for (name, value) in request.headers {
+                    put_blob(&mut frame, name);
+                    put_blob(&mut frame, value);
+                }
+                put_blob(&mut frame, request.body);
+            }
+            PGEffect::Run(index, args) => {
+                frame.push(2);
+                frame.push(index);
+                assert!(args.len() <= 16);
+                frame.push(args.len() as u8);
+                for arg in args { put_blob(&mut frame, arg); }
+            }
+        }
+        assert!(frame.len() <= 4194304);
+    }
+    frame
+}
+
+#[unconfined]
+pub fn dispatch() {
+    let mut bytes = Vec::new();
+    std::io::stdin().read_to_end(&mut bytes).unwrap();
+    let mut reader = Reader { bytes, offset: 0 };
+    let inputs = reader.input();
+    let result = super::application::invoke(inputs);
+    // GUARD
+    assert!(reader.offset == reader.bytes.len());
+    std::io::stdout().write_all(&encode(result)).unwrap();
+}

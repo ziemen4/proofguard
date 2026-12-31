@@ -1,0 +1,8 @@
+node_modules
+__pycache__/
+artifacts/
+*.log
+.env*
+*.key
+*.pem
+.runtime

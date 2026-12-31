@@ -1,0 +1,4 @@
+// Entry point for a submission. Replace the body and add pure helpers as needed.
+fn main(inputs: PGInputs) -> PGIO {
+    pg_write(0, pg_input(0, &inputs))
+}

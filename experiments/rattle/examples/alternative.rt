@@ -1,0 +1,19 @@
+struct Incident {
+    id: PGBytes,
+    details: PGBytes,
+}
+
+fn describe(incident: Incident) -> PGBytes {
+    let header = pg_append(pg_text("Incident "), incident.id);
+    let body = pg_append(pg_text(" reported "), incident.details);
+    pg_append(header, body)
+}
+
+fn main(inputs: PGInputs) -> PGIO {
+    let ticket = pg_input(0, &inputs);
+    let item = Incident {
+        id: pg_input(0, &inputs),
+        details: pg_input(1, &inputs),
+    };
+    pg_write_before(0, ticket, pg_write(1, describe(item)))
+}
